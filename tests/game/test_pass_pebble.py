@@ -133,27 +133,39 @@ def test_pass_pebble__submit_action__detects_winner():
     assert game.winner == PLAYER_0
 
 
-def test_pass_pebble__submit_action__force__players_remain():
-    game = PassThePebbleGame(2)
-    # player "foo" on slot 0 just disconnected
-    assert game.players[0].client_id is None
+def test_pass_pebble__take_default_action__moves_to_seated_player():
+    game = PassThePebbleGame(3)
+    game.players[2].client_id = "bar"
 
-    game.players[1].client_id = "bar"
-    assert game.current_index == 0
-    assert game.pass_count == 0
+    game.take_default_action()
 
-    game.submit_action("foo", {"action": "pass"}, force_turn_for_client="foo")
-    assert game.current_index == 1
+    assert game.current_index == 2
     assert game.pass_count == 1
 
 
-def test_pass_pebble__submit_action__force__no_players_remain():
+def test_pass_pebble__take_default_action__can_end_game():
     game = PassThePebbleGame(2)
-    assert game.players[0].client_id is None
-    assert game.players[1].client_id is None
-    assert game.current_index == 0
-    assert game.pass_count == 0
+    game.players[1].client_id = "bar"
+    game.pass_count = 4
+
+    game.take_default_action()
+
+    assert game.is_game_over()
+
+
+def test_pass_pebble__take_default_action__no_players_remain():
+    game = PassThePebbleGame(2)
 
     with pytest.raises(ValueError) as exc:
-        game.submit_action("foo", {"action": "pass"}, force_turn_for_client="foo")
+        game.take_default_action()
     assert "No players!" in str(exc)
+
+
+def test_pass_pebble__start_game__skips_empty_first_seat():
+    game = PassThePebbleGame(2)
+    game.players[1].client_id = "bar"
+
+    game.start_game()
+
+    assert game.current_index == 1
+    assert game.get_current_player() == "bar"

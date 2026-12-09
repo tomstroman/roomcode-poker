@@ -5,7 +5,9 @@ logger = logging.getLogger()
 
 async def claim_slot(ctx: dict) -> None:
     slot = ctx["data"]["slot"]
-    if ctx["room"].game.players[slot].client_id is None:
+    if ctx["client_id"] in ctx["room"].slots_by_client():
+        await ctx["ws"].send_json({"error": "You already have a slot"})
+    elif ctx["room"].game.players[slot].client_id is None:
         logger.info("client_id=%s claiming slot %s", ctx["client_id"], slot)
         await ctx["room"].claim_slot(slot, ctx["client_id"])
     else:
@@ -36,6 +38,8 @@ async def claim_manager(ctx: dict) -> None:
     if not await ctx["room"].set_manager(client_id, (websocket := ctx["ws"])):
         logger.info("client_id=%s unable to claim manager", client_id)
         await websocket.send_json({"error": "Could not claim manager"})
+    else:
+        await ctx["room"].broadcast_slots()
 
 
 async def release_slot(ctx: dict) -> None:
@@ -56,10 +60,27 @@ async def start_game(ctx: dict) -> None:
 
 async def take_turn(ctx: dict) -> None:
     room = ctx["room"]
-    room.game.submit_action(ctx["client_id"], ctx["data"]["turn"])
+    try:
+        room.game.submit_action(ctx["client_id"], ctx["data"]["turn"])
+    except ValueError as exc:
+        await ctx["ws"].send_json({"error": f"{exc}"})
+        return
 
     # Notify all connected players of the new state
-    await room.send_game_state()
+    await room.publish()
+
+
+async def turn_timer(ctx: dict) -> None:
+    try:
+        await ctx["room"].control_turn_timer(
+            ctx["client_id"], ctx["data"].get("command")
+        )
+    except ValueError as exc:
+        await ctx["ws"].send_json({"error": f"{exc}"})
+
+
+async def ping(ctx: dict) -> None:
+    await ctx["ws"].send_json({"pong": True})
 
 
 ACTION_HANDLERS = {
@@ -69,6 +90,8 @@ ACTION_HANDLERS = {
     "claim_manager": claim_manager,
     "release_slot": release_slot,
     "start_game": start_game,
+    "turn_timer": turn_timer,
+    "ping": ping,
 }
 
 

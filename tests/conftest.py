@@ -22,9 +22,10 @@ class TrivialGame(Game):
     def get_private_state(self, client_id: str) -> dict:
         return {}
 
-    def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: str | None = None
-    ) -> None:
+    def submit_action(self, client_id: str, action: dict) -> None:
+        pass
+
+    def take_default_action(self) -> None:
         pass
 
     def get_current_player(self) -> str | None:
@@ -62,6 +63,12 @@ class FakeWebSocket:
         self.sent_messages: list[dict[str, Any]] = []
         self.next_message: dict[str, Any] = {"action": "claim_slot", "slot_id": 0}
         self.application_state = WebSocketState.CONNECTED
+        self.client = "fake-client"
+        self.close_code: int | None = None
+
+    async def close(self, code: int = 1000):
+        self.close_code = code
+        self.application_state = WebSocketState.DISCONNECTED
 
     def stage_next_message(self, message: dict[str, Any]):
         self.next_message = deepcopy(message)

@@ -2,26 +2,41 @@
 <html>
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Game Management Panel</title>
+    <style>
+        #connectionBanner { padding: 0.5em; background: #fff3cd; color: #664d03; }
+        #turnTimer { padding: 0.5em; margin: 0.5em 0; border: 1px solid #999; }
+        #turnTimer button { margin: 0.25em 0.25em 0 0; }
+        #errorLine { color: #b02a37; }
+        #gameState { overflow-wrap: anywhere; }
+        #output { white-space: pre-wrap; overflow-wrap: anywhere; }
+        #connectionDebug { color: #666; font-size: 0.85em; }
+    </style>
 </head>
 <body>
     <h1>Multiplayer Game Panel</h1>
+    <div id="connectionBanner" style="display:none;"></div>
+    <div id="connectionDebug"></div>
+    <div id="errorLine"></div>
 
     <!-- Game Creation -->
     <div id="createGameSection">
     <h2>Create Game</h2>
     <label>Game Type:</label><br>
     <label><input type="radio" name="gameType" value="pass_the_pebble" checked> Pass the Pebble</label><br>
-    <label>Number of Players: <input type="number" id="numPlayers" value="2" min="2" max="10"></label>
+    <label>Number of Players: <input type="number" id="numPlayers" value="2" min="2" max="10"></label><br>
+    <label>Seconds before a disconnected player's turn is taken: <input type="number" id="turnTimeout" value="45" min="5" max="600"></label><br>
     <button onclick="createGame()">Create Game</button>
     </div>
     <div id="gameCodeDisplay"></div>
     <div id="gameState"></div>
+    <div id="turnTimer" style="display:none;"></div>
 
     <!-- Join Game -->
     <div id="joinGame">
     <h2>Join Game</h2>
-    <label>Game Code: <input id="code"></label>
+    <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></label>
     <button onclick="connect()">Join via WebSocket</button>
     </div>
 
@@ -47,96 +62,251 @@
     <pre id="output"></pre>
 
     <script>
-        let socket;
+        // Close codes from the server that mean "don't reconnect automatically".
+        const CLOSE_SUPERSEDED = 4001;
+        const CLOSE_ROOM_NOT_FOUND = 4004;
+        const CLOSE_BAD_HANDSHAKE = 4400;
+        const PING_TIMEOUT_MS = 3000;
+        const MAX_RETRY_DELAY_MS = 10000;
+
+        const params = new URLSearchParams(location.search);
+        // ?as=alice keeps a separate saved identity, so that several tabs in one
+        // browser can act as different players when testing.
+        const profile = params.get("as") || "";
+
+        let socket = null;
         let currentCode = "";
-        let playerId = ""; // Assigned upon WebSocket connect
+        let isManager = false;
+        let mySlot = null;
+        let gameStarted = false;
+        let retryCount = 0;
+        let retryTimer = null;
+        let pingTimer = null;
+        let connectionCount = 0;
+        let lastDisconnectAt = null;
+        let lastRecoveryMs = null;
+        let connectionState = "not connected";
+        let seatNames = {};
+        let timerState = null;
+        let timerReceivedAt = 0;
+
+        // Saved identity. Storage can be unavailable, such as in some private modes.
+        const memoryStore = {};
+        function storageKey(code) {
+            return `roomcode:${code}:${profile}`;
+        }
+        function loadToken(code) {
+            try {
+                return localStorage.getItem(storageKey(code));
+            } catch (e) {
+                return memoryStore[storageKey(code)] || null;
+            }
+        }
+        function saveToken(code, token) {
+            memoryStore[storageKey(code)] = token;
+            try {
+                localStorage.setItem(storageKey(code), token);
+            } catch (e) {
+                console.warn("Could not save token", e);
+            }
+        }
+        function clearToken(code) {
+            delete memoryStore[storageKey(code)];
+            try {
+                localStorage.removeItem(storageKey(code));
+            } catch (e) {
+                console.warn("Could not clear token", e);
+            }
+        }
 
         async function createGame() {
             const players = parseInt(document.getElementById("numPlayers").value);
             const gameType = document.querySelector('input[name="gameType"]:checked').value;
+            const turnTimeout = parseFloat(document.getElementById("turnTimeout").value);
 
             const response = await fetch("/create-game/", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ players, game_type: gameType })
+                body: JSON.stringify({ players, game_type: gameType, turn_timeout: turnTimeout })
             });
 
+            if (!response.ok) {
+                showError("Could not create game. Check the values above.");
+                return;
+            }
             const data = await response.json();
-            currentCode = data.code;
-            document.getElementById("code").value = currentCode;
-            document.getElementById("gameCodeDisplay").innerText = "Game Code: " + currentCode;
+            document.getElementById("code").value = data.code;
+            document.getElementById("gameCodeDisplay").innerText = "Game Code: " + data.code;
         }
 
         function connect() {
-            let isManager = false;
-            let mySlot = null;
-            const code = document.getElementById("code").value.trim();
+            const code = document.getElementById("code").value.trim().toUpperCase();
             if (!code) {
                 alert("Enter a game code");
                 return;
             }
+            currentCode = code;
 
-            socket = new WebSocket(`ws://${location.host}/ws/${code}/`);
-
-            socket.onopen = () => {
-                log("WebSocket connected.");
-            };
+            // Put the code in the URL, so that reopening this page rejoins the game.
+            params.set("code", code);
+            history.replaceState(null, "", `${location.pathname}?${params}`);
+            document.getElementById("gameCodeDisplay").innerText = "Game Code: " + code;
             document.getElementById("createGameSection").style.display = "none";
             document.getElementById("joinGame").style.display = "none";
 
-            socket.onmessage = (event) => {
-                const data = JSON.parse(event.data);
-                log(data);
+            openSocket();
+        }
 
-                if (data.client_id) {
-                    playerId = data.client_id;
-                }
+        function openSocket() {
+            clearTimeout(retryTimer);
+            clearTimeout(pingTimer);
+            if (socket) {
+                // Abandon the old socket. Its handlers ignore it from here on.
+                const old = socket;
+                socket = null;
+                old.close();
+            }
 
-                if (data.available_slots) {
-                    updateRoomStats(data);
-                    mySlot = data.my_slot;
-                    renderSlotButtons(data.available_slots, data.names, mySlot);
-                }
+            setConnectionState(connectionCount === 0 ? "connecting" : "reconnecting");
+            const scheme = location.protocol === "https:" ? "wss" : "ws";
+            const ws = new WebSocket(`${scheme}://${location.host}/ws/${currentCode}/`);
+            socket = ws;
 
-                if (data.info && data.info.includes("You are the manager")) {
-                    isManager = true;
-                    document.getElementById("managerControls").style.display = "block";
-                }
-
-                if (data.info && data.info.includes("There is no manager")) {
-                    isManager = false;
-                    document.getElementById("managerClaimSection").style.display = "block";
-                }
-
-                if (data.info && data.info.includes("is the manager now")) {
-                    document.getElementById("managerClaimSection").style.display = "none";
-                }
-
-                if (data.info && data.info.includes("Game started")) {
-                    document.getElementById("startGameButton").disabled = true;
-                    document.getElementById("playerControls").style.display = "block";
-                }
-
-                if (data.public_state) {
-                    updateGameState(data);
-                }
-
-                if (data.private_state) {
-                    renderPlayerButtons(data, mySlot);
-                }
-
-                updateTitle(code, isManager, mySlot);
-
+            ws.onopen = () => {
+                if (ws !== socket) return;
+                ws.send(JSON.stringify({ action: "hello", token: loadToken(currentCode) }));
             };
-
-            socket.onerror = (e) => {
-                alert("WebSocket error");
-                console.error(e);
+            ws.onmessage = (event) => {
+                if (ws !== socket) return;
+                handleMessage(JSON.parse(event.data));
+            };
+            ws.onerror = (e) => {
+                console.warn("WebSocket error", e);
+            };
+            ws.onclose = (event) => {
+                if (ws !== socket) return;
+                socket = null;
+                handleClose(event.code);
             };
         }
 
-        function renderSlotButtons(slots, names, mySlot) {
+        function handleClose(code) {
+            clearTimeout(pingTimer);
+            log(`Socket closed with code ${code}`);
+            if (code === CLOSE_SUPERSEDED) {
+                setConnectionState("moved");
+                showBanner("This game is now open in another tab or window.", "Use it here", reconnectNow);
+            } else if (code === CLOSE_ROOM_NOT_FOUND) {
+                clearToken(currentCode);
+                setConnectionState("room gone");
+                showBanner("This game no longer exists. The server may have restarted or the room expired.");
+            } else if (code === CLOSE_BAD_HANDSHAKE) {
+                setConnectionState("rejected");
+                showBanner("The server rejected this connection.", "Try again", reconnectNow);
+            } else {
+                if (lastDisconnectAt === null) {
+                    lastDisconnectAt = Date.now();
+                }
+                scheduleRetry();
+            }
+        }
+
+        function scheduleRetry() {
+            const delay = Math.min(500 * 2 ** retryCount, MAX_RETRY_DELAY_MS);
+            retryCount += 1;
+            setConnectionState("reconnecting");
+            showBanner(`Reconnecting… (attempt ${retryCount})`);
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(openSocket, delay);
+        }
+
+        function reconnectNow() {
+            retryCount = 0;
+            openSocket();
+        }
+
+        // When the page wakes or the network returns, don't trust the socket's
+        // reported state. A socket can look open after it has actually died.
+        function checkConnection() {
+            if (!currentCode || document.visibilityState !== "visible") return;
+            if (connectionState === "moved" || connectionState === "room gone" || connectionState === "rejected") return;
+            if (!socket || socket.readyState !== WebSocket.OPEN) {
+                if (connectionState !== "connecting") reconnectNow();
+                return;
+            }
+            clearTimeout(pingTimer);
+            socket.send(JSON.stringify({ action: "ping" }));
+            pingTimer = setTimeout(() => {
+                log("No answer to ping, so reconnecting");
+                if (lastDisconnectAt === null) {
+                    lastDisconnectAt = Date.now();
+                }
+                reconnectNow();
+            }, PING_TIMEOUT_MS);
+        }
+        document.addEventListener("visibilitychange", checkConnection);
+        window.addEventListener("pageshow", checkConnection);
+        window.addEventListener("online", checkConnection);
+
+        function handleMessage(data) {
+            if (data.pong) {
+                clearTimeout(pingTimer);
+                return;
+            }
+            // The token is a secret, and this log is visible on screen.
+            log(data.token ? { ...data, token: "(hidden)" } : data);
+
+            if (data.error) {
+                showError(data.error);
+            }
+
+            if (data.client_id) {
+                saveToken(currentCode, data.token);
+                connectionCount += 1;
+                retryCount = 0;
+                if (lastDisconnectAt !== null) {
+                    lastRecoveryMs = Date.now() - lastDisconnectAt;
+                    lastDisconnectAt = null;
+                }
+                hideBanner();
+                showError("");
+                setConnectionState("connected");
+            }
+
+            if (data.available_slots) {
+                updateRoomStats(data);
+                mySlot = data.my_slot;
+                isManager = data.is_manager;
+                gameStarted = data.game_started;
+                seatNames = data.names;
+                renderSlotButtons(data.available_slots, data.names, mySlot, data.seat_status);
+                renderManagerControls(data.has_manager);
+                timerState = data.turn_timer;
+                timerReceivedAt = Date.now();
+                renderTurnTimer();
+            }
+
+            if (data.public_state) {
+                updateGameState(data);
+            }
+
+            if (data.private_state) {
+                renderPlayerButtons(data);
+            }
+
+            updateTitle(currentCode, isManager, mySlot);
+        }
+
+        function renderManagerControls(hasManager) {
+            document.getElementById("managerClaimSection").style.display = hasManager ? "none" : "block";
+            document.getElementById("managerControls").style.display = isManager ? "block" : "none";
+            document.getElementById("startGameButton").disabled = gameStarted;
+        }
+
+        function renderSlotButtons(slots, names, mySlot, seatStatus) {
             const container = document.getElementById("slotButtons");
+            const focused = document.activeElement;
+            const typedName = focused && focused.tagName === "INPUT" && focused.dataset.nameInput ? focused.value : null;
             container.innerHTML = "";
             Object.entries(slots).forEach(([slot, avail]) => {
                 const index = parseInt(slot);
@@ -157,18 +327,28 @@
                 };
                 wrapper.appendChild(btn);
 
+                const status = seatStatus[index];
+                if (status === "disconnected" || status === "away") {
+                    wrapper.appendChild(document.createTextNode(` (${status})`));
+                }
+
                 if (mySlot === index) {
                     const nameInput = document.createElement("input");
                     nameInput.type = "text";
+                    nameInput.dataset.nameInput = "true";
+                    nameInput.value = typedName !== null ? typedName : name;
                     nameInput.onchange = () => updatePlayerName(mySlot, nameInput.value);
                     wrapper.appendChild(nameInput);
+                    if (typedName !== null) {
+                        setTimeout(() => nameInput.focus());
+                    }
                 }
                 container.appendChild(wrapper);
             });
             document.getElementById("slotClaimSection").style.display = "block";
         }
 
-        function renderPlayerButtons(gameState, mySlot) {
+        function renderPlayerButtons(gameState) {
             const div = document.getElementById("playerControls");
             div.innerHTML = ""; // Clear previous buttons or text
 
@@ -198,35 +378,123 @@
             div.style.display = "block";
         }
 
-        function claimSlot(slot) {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "claim_slot", slot: slot }));
+        function timerSecondsLeft() {
+            if (timerState.paused) return timerState.remaining_seconds;
+            const elapsed = (Date.now() - timerReceivedAt) / 1000;
+            return Math.max(0, timerState.remaining_seconds - elapsed);
+        }
+
+        function timerDescription() {
+            const name = seatNames[timerState.slot] || `Player ${timerState.slot}`;
+            const seconds = Math.ceil(timerSecondsLeft());
+            if (timerState.paused) {
+                return `${name} is disconnected. Paused by the manager with ${seconds}s left.`;
             }
+            return `${name} is disconnected. Their turn will be taken in ${seconds}s.`;
+        }
+
+        function renderTurnTimer() {
+            const div = document.getElementById("turnTimer");
+            div.innerHTML = "";
+            if (!timerState) {
+                div.style.display = "none";
+                return;
+            }
+
+            const text = document.createElement("div");
+            text.id = "turnTimerText";
+            text.textContent = timerDescription();
+            div.appendChild(text);
+
+            if (isManager) {
+                const seconds = timerState.duration_seconds;
+                const commands = timerState.paused
+                    ? [["resume", "Resume countdown"], ["reset", `Restart at ${seconds}s`], ["away", "Mark away now"]]
+                    : [["pause", "Pause"], ["away", "Mark away now"]];
+                commands.forEach(([command, label]) => {
+                    const btn = document.createElement("button");
+                    btn.textContent = label;
+                    btn.onclick = () => send({ action: "turn_timer", command });
+                    div.appendChild(btn);
+                });
+            }
+            div.style.display = "block";
+        }
+
+        setInterval(() => {
+            const text = document.getElementById("turnTimerText");
+            if (timerState && text) {
+                text.textContent = timerDescription();
+            }
+        }, 250);
+
+        function send(message) {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                showError("");
+                socket.send(JSON.stringify(message));
+            }
+        }
+
+        function claimSlot(slot) {
+            send({ action: "claim_slot", slot: slot });
         }
 
         function releaseSlot() {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "release_slot" }));
-            }
+            send({ action: "release_slot" });
         }
 
         function startGame() {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "start_game" }));
-            }
+            send({ action: "start_game" });
         }
 
         function log(msg) {
-            document.getElementById("output").textContent += JSON.stringify(msg, null, 2);
+            document.getElementById("output").textContent += JSON.stringify(msg, null, 2) + "\n";
+        }
+
+        function setConnectionState(state) {
+            connectionState = state;
+            renderConnectionDebug();
+        }
+
+        function renderConnectionDebug() {
+            const reconnects = Math.max(0, connectionCount - 1);
+            let text = `Connection: ${connectionState} | Reconnects: ${reconnects}`;
+            if (lastRecoveryMs !== null) {
+                text += ` | Last outage: ${(lastRecoveryMs / 1000).toFixed(1)}s`;
+            }
+            if (profile) {
+                text += ` | Profile: ${profile}`;
+            }
+            document.getElementById("connectionDebug").textContent = text;
+        }
+
+        function showBanner(message, buttonLabel, onClick) {
+            const banner = document.getElementById("connectionBanner");
+            banner.textContent = message + " ";
+            if (buttonLabel) {
+                const btn = document.createElement("button");
+                btn.textContent = buttonLabel;
+                btn.onclick = onClick;
+                banner.appendChild(btn);
+            }
+            banner.style.display = "block";
+        }
+
+        function hideBanner() {
+            document.getElementById("connectionBanner").style.display = "none";
+        }
+
+        function showError(message) {
+            document.getElementById("errorLine").textContent = message;
         }
 
         function updateRoomStats(state) {
             const info = document.getElementById("roomStats");
             const total = state.num_connections;
-            const claimed = Object.values(state.available_slots).filter(v => v === false).length;
-            const players = claimed;
-            const spectators = total - claimed;
-            info.textContent = `Connections: ${total} | Players: ${players} | Spectators: ${spectators}`;
+            const connected = Object.values(state.seat_status).filter(v => v === "connected").length;
+            const held = Object.values(state.seat_status).filter(v => v === "disconnected" || v === "away").length;
+            const spectators = total - connected;
+            info.textContent = `Connections: ${total} | Players: ${connected} | Disconnected: ${held} | Spectators: ${spectators}`;
         }
 
         function updateTitle(roomCode, manager, slot = null) {
@@ -243,19 +511,15 @@
         }
 
         function claimManager() {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "claim_manager" }));
-            }
+            send({ action: "claim_manager" });
         }
 
         function takeTurn(turn) {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "take_turn", turn: {action: turn} }));
-            }
+            send({ action: "take_turn", turn: { action: turn } });
         }
 
         function updateGameState(data) {
-            gs = document.getElementById("gameState");
+            const gs = document.getElementById("gameState");
             if (data.final_result !== null) {
                 gs.textContent = "Game over! " + JSON.stringify(data.final_result);
             }
@@ -265,13 +529,14 @@
         }
 
         function updatePlayerName(slot, name) {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ action: "update_name", slot, name }));
-            }
+            send({ action: "update_name", slot, name });
         }
-                
-            
 
+        // Rejoin automatically if the URL says which game this page belongs to.
+        if (params.get("code")) {
+            document.getElementById("code").value = params.get("code");
+            connect();
+        }
     </script>
 </body>
 </html>

@@ -1,15 +1,14 @@
 import logging
 import os
 import random
-import string
-import uuid
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel
+from fastapi.websockets import WebSocketState
+from pydantic import BaseModel, Field
 
 from app.engine.action_handlers import handle_ws_message
-from app.engine.room import Room
+from app.engine.room import CLOSE_BAD_HANDSHAKE, CLOSE_ROOM_NOT_FOUND, Room
 from app.game.pass_pebble import PassThePebbleGame
 
 router = APIRouter()
@@ -17,16 +16,20 @@ router = APIRouter()
 logger = logging.getLogger()
 
 
-rooms: dict[str, Room] = {}  # { code: {player_id: websocket} }
+rooms: dict[str, Room] = {}
+
+# Codes get read aloud and typed on phones, so leave out look-alikes: 0/O, 1/I/L.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
 def generate_code(length: int = 4) -> str:
-    return "".join(random.choices(string.ascii_uppercase + string.digits, k=length))
+    return "".join(random.choices(CODE_ALPHABET, k=length))
 
 
 class CreateGameRequest(BaseModel):
     game_type: str
     players: int
+    turn_timeout: float = Field(default=45.0, ge=5, le=600)
 
 
 @router.post("/create-game/")
@@ -39,7 +42,14 @@ async def create_game(request: CreateGameRequest) -> dict:
     code = generate_code()
     while code in rooms:
         code = generate_code()
-    rooms[code] = Room(code, game)
+    room = Room(
+        code,
+        game,
+        turn_timeout=request.turn_timeout,
+        on_expired=lambda expired: rooms.pop(expired, None),
+    )
+    rooms[code] = room
+    room.schedule_expiry()  # In case nobody ever joins.
     return {"code": code}
 
 
@@ -53,29 +63,24 @@ async def play_pass_the_pebble(request: Request) -> FileResponse:
 @router.websocket("/ws/{code}/")
 async def game_ws(websocket: WebSocket, code: str) -> None:
     await websocket.accept()
-    if (room := rooms.get(code)) is None:
+    if (room := rooms.get(code.upper())) is None:
         await websocket.send_json({"error": "Game room not found"})
-        await websocket.close()
+        await websocket.close(code=CLOSE_ROOM_NOT_FOUND)
         return
 
-    client_id = str(uuid.uuid4())[:8]
-    logger.info("WebSocket client_id=%s connected at %s", client_id, websocket.client)
-    room[client_id] = websocket
+    # The first message says who this is. A token in the URL would end up in logs.
+    try:
+        hello = await websocket.receive_json()
+    except WebSocketDisconnect:
+        return
+    except ValueError:
+        hello = None
+    if not isinstance(hello, dict) or hello.get("action") != "hello":
+        await websocket.send_json({"error": "Expected a hello message first"})
+        await websocket.close(code=CLOSE_BAD_HANDSHAKE)
+        return
 
-    await websocket.send_json(
-        {
-            "client_id": client_id,
-            **room.common_payload(),
-            "my_slot": None,
-        }
-    )
-
-    game = room.game
-
-    if not game.manager:
-        await room.set_manager(client_id, websocket)
-
-    await room.broadcast_slots()
+    client_id = await room.join(websocket, hello.get("token"))
 
     try:
         while True:
@@ -89,11 +94,13 @@ async def game_ws(websocket: WebSocket, code: str) -> None:
                 }
                 await handle_ws_message(context)
 
+            except WebSocketDisconnect:
+                raise
             except Exception as exc:
-                if isinstance(exc, WebSocketDisconnect):
-                    raise
-                elif isinstance(exc, RuntimeError) and "got 'websocket.close'" in str(
-                    exc
+                # The socket can already be closed, such as when superseded.
+                if (
+                    websocket.application_state != WebSocketState.CONNECTED
+                    or "got 'websocket.close'" in str(exc)
                 ):
                     raise WebSocketDisconnect from exc
 
@@ -103,13 +110,4 @@ async def game_ws(websocket: WebSocket, code: str) -> None:
                 )
 
     except WebSocketDisconnect:
-        logger.info("client_id=%s disconnected from room %s!", client_id, room.code)
-        del room[client_id]
-        await room.release_slot(client_id)
-        if room:
-            if game.manager == client_id:
-                await room.release_manager()
-            await room.broadcast_slots()
-            await room.send_game_state()
-        else:
-            del room
+        await room.leave(client_id, websocket)

@@ -7,11 +7,15 @@ from app.engine.action_handlers import (
     claim_manager,
     claim_slot,
     handle_ws_message,
+    ping,
     release_slot,
     start_game,
     take_turn,
+    turn_timer,
     update_name,
 )
+from app.engine.room import Room
+from tests.conftest import TrivialGame
 
 
 @pytest.mark.parametrize(
@@ -147,7 +151,7 @@ async def test_start_game__as_manager__succeeds(trivial_room, websocket):
     }
     await start_game(context)
     assert trivial_room.game.is_started
-    assert len(msgs := websocket.sent_messages) == 2
+    assert len(msgs := websocket.sent_messages) == 3
     assert not any("error" in msg for msg in msgs)
     assert msgs[0].get("info") == "Game started"
 
@@ -219,8 +223,61 @@ async def test_take_turn__sends_state(trivial_room, websocket):
     with patch("tests.conftest.TrivialGame.submit_action") as mock_take_turn:
         await take_turn(context)
         assert mock_take_turn.call_count == 1
-    assert len(msgs := websocket.sent_messages) == 1
-    assert "error" not in msgs[0]
+    assert (msgs := websocket.sent_messages)
+    assert not any("error" in msg for msg in msgs)
+
+
+async def test_take_turn__rule_error_reaches_client(trivial_room, websocket):
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": trivial_room,
+        "data": {"action": "take_turn", "turn": "pass"},
+    }
+    with patch(
+        "tests.conftest.TrivialGame.submit_action",
+        side_effect=ValueError("Not your turn!"),
+    ):
+        await take_turn(context)
+    assert websocket.sent_messages == [{"error": "Not your turn!"}]
+
+
+async def test_claim_slot__errors_when_client_has_a_slot(websocket):
+    room = Room("ABC123", TrivialGame(2))
+    room.game.players[0].client_id = "testclient"
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": room,
+        "data": {"action": "claim_slot", "slot": 1},
+    }
+    await claim_slot(context)
+    assert room.game.players[1].client_id is None
+    assert websocket.sent_messages == [{"error": "You already have a slot"}]
+
+
+async def test_ping(trivial_room, websocket):
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": trivial_room,
+        "data": {"action": "ping"},
+    }
+    await ping(context)
+    assert websocket.sent_messages == [{"pong": True}]
+
+
+async def test_turn_timer__error_reaches_client(trivial_room, websocket):
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": trivial_room,
+        "data": {"action": "turn_timer", "command": "pause"},
+    }
+    await turn_timer(context)
+    assert websocket.sent_messages == [
+        {"error": "Only the manager can control the turn timer"}
+    ]
 
 
 async def test_update_player__succeeds_for_own_slot(trivial_room, websocket):

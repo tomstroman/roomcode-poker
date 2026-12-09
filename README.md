@@ -22,12 +22,14 @@ Working today:
 - 💬 Room creation by code, with real-time updates via WebSockets
 - 👥 Player slots, spectators, display names, and a room manager who starts the game
 - 🔒 Public state for everyone, plus private state per client
+- 🔄 Automatic reconnection: seats and the manager role survive dropped connections, phone locks and page reloads
+- ⏱️ A countdown when a disconnected player's turn comes up, which the manager can pause, restart or skip
 - 🧩 A `Game` interface (`app/game/base.py`) for strictly turn-based games
 
 Not built yet:
 - 🃏 Poker: cards, betting, hand evaluation
-- 🔄 Reconnection: a dropped connection currently loses its slot
-- ✅ Player rejoin verification
+- ✅ Claiming a seat from a new device or a cleared browser, with manager approval or a vote
+- 💾 Persistence: a server restart ends all games
 
 ## 🛠 Tech Stack
 
@@ -66,7 +68,22 @@ This serves:
 - WebSocket connections at `/ws/{code}/`
 - A browser-based test page at `/play/pass-the-pebble/`
 
-To try it, start the server and visit <http://localhost:8193/play/pass-the-pebble/>. Open the page in multiple tabs to simulate multiple players.
+To try it, start the server and visit <http://localhost:8193/play/pass-the-pebble/>. 
+Each browser remembers its identity for a room, so a second tab normally takes over from the first. To act as several players in one browser, give each tab its own profile with `?as=`:
+
+```
+http://localhost:8193/play/pass-the-pebble/?as=alice
+http://localhost:8193/play/pass-the-pebble/?as=bob
+```
+
+## 🔄 Reconnection
+
+- **Identity:** when a client first joins a room, the server gives it a secret token, which the page saves in `localStorage`. Sending that token back in the first `hello` message restores the same participant, including their seat and any manager role.
+- **Disconnected players:** a dropped connection keeps the seat. When that player's turn comes up, a countdown runs (45 seconds by default, set when creating the game). When it ends, the game takes a default action for them and marks them away. Later turns are then taken immediately until they return.
+- **Manager controls:** the manager can pause the countdown. While paused, they can resume it, restart it at full time, or mark the player away immediately. A player returning clears the countdown.
+- **Everyone gone:** with no seated players connected, the game waits. A room with no connections at all is deleted after 30 minutes.
+- **Before the game starts:** a disconnected player's seat is freed after 60 seconds.
+- **Absent manager:** the role opens up after 60 seconds, and anyone can claim it. A pause left behind by that manager resumes counting down.
 
 ### Run the checks
 

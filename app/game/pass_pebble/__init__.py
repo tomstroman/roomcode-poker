@@ -38,34 +38,32 @@ class PassThePebbleGame(Game):
             "available_actions": self._get_available_actions(client_id),
         }
 
-    def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: str | None = None
-    ) -> None:
-        is_force_turn: bool = False
+    def submit_action(self, client_id: str, action: dict) -> None:
         if client_id != self.players[self.current_index].client_id:
-            if force_turn_for_client is not None and client_id == force_turn_for_client:
-                logger.info("Forcing turn for client_id=%s", client_id)
-                is_force_turn = True
-            else:
-                raise ValueError("Not your turn!")
+            raise ValueError("Not your turn!")
 
-        if (action_type := action.get("action")) not in self._get_available_actions(
-            client_id, is_force_turn
-        ):
+        if action.get("action") not in self._get_available_actions(client_id):
             raise ValueError("Invalid action")
 
-        if action_type == "pass":
-            self.pass_count += 1
-            if self.pass_count >= self.max_passes:
-                self.winner = self.players[self.current_index].display_name
-            else:
-                for _ in range(len(self.players)):
-                    self.current_index = (self.current_index + 1) % len(self.players)
-                    if self.players[self.current_index].client_id:
-                        logger.info("Next player: %s", self.current_index)
-                        break
-                else:
-                    raise ValueError("No players!")
+        self._pass()
+
+    def take_default_action(self) -> None:
+        self._pass()
+
+    def _pass(self) -> None:
+        self.pass_count += 1
+        if self.pass_count >= self.max_passes:
+            self.winner = self.players[self.current_index].display_name
+        else:
+            self._advance_to_seated_player()
+
+    def _advance_to_seated_player(self) -> None:
+        for _ in range(len(self.players)):
+            self.current_index = (self.current_index + 1) % len(self.players)
+            if self.players[self.current_index].client_id:
+                logger.info("Next player: %s", self.current_index)
+                return
+        raise ValueError("No players!")
 
     def get_current_player(self) -> str | None:
         return self.players[self.current_index].client_id
@@ -83,14 +81,14 @@ class PassThePebbleGame(Game):
         if num == 0:
             raise ValueError("Cannot start game with no players")
         logger.info("Game starting with %s players", num)
+        if self.players[self.current_index].client_id is None:
+            self._advance_to_seated_player()
         self.is_started = True
         return self.get_public_state()
 
-    def _get_available_actions(
-        self, client_id: str, is_force_turn: bool = False
-    ) -> dict[str, Any]:
+    def _get_available_actions(self, client_id: str) -> dict[str, Any]:
         actions: dict[str, Any] = {}
         is_my_turn = client_id == self.players[self.current_index].client_id
-        if (is_my_turn or is_force_turn) and not self.is_game_over():
+        if is_my_turn and not self.is_game_over():
             actions.update({"pass": None})
         return actions
