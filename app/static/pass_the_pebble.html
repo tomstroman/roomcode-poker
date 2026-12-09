@@ -46,8 +46,10 @@
     <!-- Join Game -->
     <div id="joinGame">
     <h2>Join Game</h2>
-    <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></label>
-    <button onclick="connect()">Join via WebSocket</button>
+    <form onsubmit="event.preventDefault(); connect();">
+        <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label>
+        <button type="submit">Join via WebSocket</button>
+    </form>
     </div>
 
     <!-- Manager Claiming -->
