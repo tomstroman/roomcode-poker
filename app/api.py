@@ -3,7 +3,6 @@ import os
 import random
 import string
 import uuid
-from typing import Dict
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
@@ -18,7 +17,7 @@ router = APIRouter()
 logger = logging.getLogger()
 
 
-rooms: Dict[str, Room] = dict()  # { code: {player_id: websocket} }
+rooms: dict[str, Room] = {}  # { code: {player_id: websocket} }
 
 
 def generate_code(length: int = 4) -> str:
@@ -46,13 +45,13 @@ async def create_game(request: CreateGameRequest) -> dict:
 
 # Basic UI page
 @router.get("/play/pass-the-pebble/", response_class=HTMLResponse)
-async def play_pass_the_pebble(request: Request):
+async def play_pass_the_pebble(request: Request) -> FileResponse:
     file_path = os.path.join("app", "static", "pass_the_pebble.html")
     return FileResponse(file_path)
 
 
 @router.websocket("/ws/{code}/")
-async def game_ws(websocket: WebSocket, code: str):
+async def game_ws(websocket: WebSocket, code: str) -> None:
     await websocket.accept()
     if (room := rooms.get(code)) is None:
         await websocket.send_json({"error": "Game room not found"})
@@ -82,7 +81,12 @@ async def game_ws(websocket: WebSocket, code: str):
         while True:
             try:
                 data = await websocket.receive_json()
-                context = dict(ws=websocket, room=room, client_id=client_id, data=data)
+                context = {
+                    "ws": websocket,
+                    "room": room,
+                    "client_id": client_id,
+                    "data": data,
+                }
                 await handle_ws_message(context)
 
             except Exception as exc:
@@ -91,7 +95,7 @@ async def game_ws(websocket: WebSocket, code: str):
                 elif isinstance(exc, RuntimeError) and "got 'websocket.close'" in str(
                     exc
                 ):
-                    raise WebSocketDisconnect
+                    raise WebSocketDisconnect from exc
 
                 logger.exception("Error handling WebSocket message: %r", exc)
                 await websocket.send_json(

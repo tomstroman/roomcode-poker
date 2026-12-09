@@ -1,25 +1,24 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Optional
 
 
 class Player:
     def __init__(self, slot_index: int):
         self.slot_index: int = slot_index
         self.display_name: str = f"Player {slot_index}"
-        self.client_id: Optional[str] = None
+        self.client_id: str | None = None
 
-    def set_display_name(self, display_name: str):
+    def set_display_name(self, display_name: str) -> None:
         self.display_name = display_name
 
-    def set_client_id(self, client_id: Optional[str]):
+    def set_client_id(self, client_id: str | None) -> None:
         self.client_id = client_id
 
 
 @dataclass
 class Game(ABC):
-    players: Dict[int, Player] = field(default_factory=dict)
-    manager: Optional[str] = field(default_factory=str)
+    players: dict[int, Player] = field(default_factory=dict)
+    manager: str | None = field(default_factory=str)
     is_started: bool = field(default_factory=bool)
     current_index: int = field(default_factory=int)
 
@@ -33,12 +32,12 @@ class Game(ABC):
 
     @abstractmethod
     def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: Optional[str] = None
+        self, client_id: str, action: dict, force_turn_for_client: str | None = None
     ) -> None:
         pass  # pragma: no cover
 
     @abstractmethod
-    def get_current_player(self) -> Optional[str]:
+    def get_current_player(self) -> str | None:
         pass  # pragma: no cover
 
     @abstractmethod

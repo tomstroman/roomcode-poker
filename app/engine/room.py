@@ -1,6 +1,7 @@
 import logging
+from collections.abc import Callable
 from copy import deepcopy
-from typing import Any, Callable, Dict, Optional
+from typing import Any
 
 from fastapi import WebSocket
 from fastapi.websockets import WebSocketState
@@ -10,36 +11,36 @@ from app.game.base import Game
 logger = logging.getLogger()
 
 
-class Room(dict):
-    def __init__(self, code: str, game: Game, *args, **kwargs):
-        super(Room, self).__init__(*args, **kwargs)
+class Room(dict[str, WebSocket]):
+    def __init__(self, code: str, game: Game, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self.code: str = code
         self.game: Game = game
 
-    async def broadcast(self, message: Dict[str, Any]):
+    async def broadcast(self, message: dict[str, Any]) -> None:
         for conn in self.values():
             await conn.send_json(message)
 
-    def slot_availability(self) -> Dict[int, bool]:
+    def slot_availability(self) -> dict[int, bool]:
         return {
             slot_id: player.client_id is None
             for slot_id, player in self.game.players.items()
         }
 
-    def slots_by_client(self) -> Dict[str, int]:
+    def slots_by_client(self) -> dict[str, int]:
         return {
             player.client_id: slot_id
             for slot_id, player in self.game.players.items()
             if player.client_id is not None
         }
 
-    def player_names(self) -> Dict[int, Optional[str]]:
+    def player_names(self) -> dict[int, str | None]:
         return {
             slot_id: (player.display_name if player.client_id is not None else None)
             for slot_id, player in self.game.players.items()
         }
 
-    def common_payload(self):
+    def common_payload(self) -> dict[str, Any]:
         return {
             "num_connections": len(self),
             "available_slots": self.slot_availability(),
@@ -47,15 +48,15 @@ class Room(dict):
         }
 
     async def broadcast_personalized(
-        self, common: Dict[str, Any], personal: Dict[str, Callable]
-    ):
+        self, common: dict[str, Any], personal: dict[str, Callable[[str], Any]]
+    ) -> None:
         for client_id, conn in self.items():
             message = deepcopy(common)
             for key, lookup in personal.items():
                 message[key] = lookup(client_id)
             await conn.send_json(message)
 
-    async def broadcast_slots(self):
+    async def broadcast_slots(self) -> None:
         personal = {
             "my_slot": lambda x: self.slots_by_client().get(x),
         }
@@ -97,11 +98,11 @@ class Room(dict):
             return True
         return False
 
-    async def release_manager(self):
+    async def release_manager(self) -> None:
         self.game.manager = None
         await self.broadcast({"info": "There is no manager"})
 
-    async def send_game_state(self):
+    async def send_game_state(self) -> None:
         game = self.game
         game_state = {
             "public_state": game.get_public_state(),

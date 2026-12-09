@@ -3,7 +3,7 @@ import logging
 logger = logging.getLogger()
 
 
-async def claim_slot(ctx: dict):
+async def claim_slot(ctx: dict) -> None:
     slot = ctx["data"]["slot"]
     if ctx["room"].game.players[slot].client_id is None:
         logger.info("client_id=%s claiming slot %s", ctx["client_id"], slot)
@@ -12,7 +12,7 @@ async def claim_slot(ctx: dict):
         await ctx["ws"].send_json({"error": f"Slot {slot} already claimed"})
 
 
-async def update_name(ctx: dict):
+async def update_name(ctx: dict) -> None:
     room = ctx["room"]
     player = room.game.players[(slot := ctx["data"]["slot"])]
     if player.client_id == (client_id := ctx["client_id"]):
@@ -29,7 +29,7 @@ async def update_name(ctx: dict):
         await ctx["ws"].send_json({"error": f"Cannot change name for {slot=}"})
 
 
-async def claim_manager(ctx: dict):
+async def claim_manager(ctx: dict) -> None:
     logger.info(
         "client_id=%s attempting to claim manager", (client_id := ctx["client_id"])
     )
@@ -38,7 +38,7 @@ async def claim_manager(ctx: dict):
         await websocket.send_json({"error": "Could not claim manager"})
 
 
-async def release_slot(ctx: dict):
+async def release_slot(ctx: dict) -> None:
     room = ctx["room"]
     if not await room.release_slot(ctx["client_id"]):
         await ctx["ws"].send_json({"error": "No slot associated with client"})
@@ -46,7 +46,7 @@ async def release_slot(ctx: dict):
         await room.send_game_state()
 
 
-async def start_game(ctx: dict):
+async def start_game(ctx: dict) -> None:
     room = ctx["room"]
     try:
         await room.start_game(ctx["client_id"], ctx["ws"])
@@ -54,7 +54,7 @@ async def start_game(ctx: dict):
         await ctx["ws"].send_json({"error": f"{exc}"})
 
 
-async def take_turn(ctx: dict):
+async def take_turn(ctx: dict) -> None:
     room = ctx["room"]
     room.game.submit_action(ctx["client_id"], ctx["data"]["turn"])
 
@@ -72,7 +72,7 @@ ACTION_HANDLERS = {
 }
 
 
-async def handle_ws_message(context: dict):
+async def handle_ws_message(context: dict) -> None:
     action = context["data"].get("action")
     logger.info("client %s sent action %s", context["client_id"], action)
 

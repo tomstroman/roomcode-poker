@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Optional
+from typing import Any
 
 from app.game.base import Game, Player
 
@@ -18,13 +18,13 @@ class PassThePebbleGame(Game):
     """
 
     def __init__(self, players: int):
-        self.players: Dict[int, Player] = {i: Player(i) for i in range(players)}
-        self.manager: Optional[str] = None
+        self.players: dict[int, Player] = {i: Player(i) for i in range(players)}
+        self.manager: str | None = None
         self.is_started: bool = False
         self.current_index = 0
         self.pass_count = 0
         self.max_passes = 5
-        self.winner: Optional[str] = None
+        self.winner: str | None = None
 
     def get_public_state(self) -> dict:
         return {
@@ -39,7 +39,7 @@ class PassThePebbleGame(Game):
         }
 
     def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: Optional[str] = None
+        self, client_id: str, action: dict, force_turn_for_client: str | None = None
     ) -> None:
         is_force_turn: bool = False
         if client_id != self.players[self.current_index].client_id:
@@ -67,7 +67,7 @@ class PassThePebbleGame(Game):
                 else:
                     raise ValueError("No players!")
 
-    def get_current_player(self) -> Optional[str]:
+    def get_current_player(self) -> str | None:
         return self.players[self.current_index].client_id
 
     def is_game_over(self) -> bool:
@@ -88,9 +88,9 @@ class PassThePebbleGame(Game):
 
     def _get_available_actions(
         self, client_id: str, is_force_turn: bool = False
-    ) -> Dict[str, Any]:
-        actions: Dict[str, Any] = dict()
-        if client_id == self.players[self.current_index].client_id or is_force_turn:
-            if not self.is_game_over():
-                actions.update({"pass": None})
+    ) -> dict[str, Any]:
+        actions: dict[str, Any] = {}
+        is_my_turn = client_id == self.players[self.current_index].client_id
+        if (is_my_turn or is_force_turn) and not self.is_game_over():
+            actions.update({"pass": None})
         return actions

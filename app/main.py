@@ -8,8 +8,7 @@ from app.api import router
 logging.basicConfig(
     level=logging.INFO,
     format=(
-        "%(asctime)s.%(msecs)03dZ [%(filename)s:%(lineno)d] "
-        "%(levelname)s - %(message)s"
+        "%(asctime)s.%(msecs)03dZ [%(filename)s:%(lineno)d] %(levelname)s - %(message)s"
     ),
     datefmt="%Y-%m-%dT%H:%M:%S",
 )
