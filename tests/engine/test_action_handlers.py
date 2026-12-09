@@ -7,6 +7,8 @@ from app.engine.action_handlers import (
     claim_manager,
     claim_slot,
     handle_ws_message,
+    leave_room,
+    next_round,
     ping,
     release_slot,
     start_game,
@@ -254,6 +256,31 @@ async def test_claim_slot__errors_when_client_has_a_slot(websocket):
     await claim_slot(context)
     assert room.game.players[1].client_id is None
     assert websocket.sent_messages == [{"error": "You already have a slot"}]
+
+
+async def test_next_round__error_reaches_client(trivial_room, websocket):
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": trivial_room,
+        "data": {"action": "next_round"},
+    }
+    await next_round(context)
+    assert websocket.sent_messages == [
+        {"error": "Only the manager can start the next round"}
+    ]
+
+
+async def test_leave_room__acknowledges(trivial_room, websocket):
+    trivial_room["testclient"] = websocket
+    context = {
+        "ws": websocket,
+        "client_id": "testclient",
+        "room": trivial_room,
+        "data": {"action": "leave_room"},
+    }
+    await leave_room(context)
+    assert websocket.sent_messages[-1] == {"left": True}
 
 
 async def test_ping(trivial_room, websocket):

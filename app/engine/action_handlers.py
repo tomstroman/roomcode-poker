@@ -79,6 +79,18 @@ async def turn_timer(ctx: dict) -> None:
         await ctx["ws"].send_json({"error": f"{exc}"})
 
 
+async def next_round(ctx: dict) -> None:
+    try:
+        await ctx["room"].start_next_round(ctx["client_id"])
+    except ValueError as exc:
+        await ctx["ws"].send_json({"error": f"{exc}"})
+
+
+async def leave_room(ctx: dict) -> None:
+    await ctx["room"].forget(ctx["client_id"])
+    await ctx["ws"].send_json({"left": True})
+
+
 async def ping(ctx: dict) -> None:
     await ctx["ws"].send_json({"pong": True})
 
@@ -91,6 +103,8 @@ ACTION_HANDLERS = {
     "release_slot": release_slot,
     "start_game": start_game,
     "turn_timer": turn_timer,
+    "next_round": next_round,
+    "leave_room": leave_room,
     "ping": ping,
 }
 

@@ -56,8 +56,19 @@
     <div id="managerControls" style="display:none;">
         <h3>Game Controls</h3>
         <button id="startGameButton" onclick="startGame()">Start Game</button>
+        <button id="nextRoundButton" style="display:none;" onclick="nextRound()"></button>
     </div>
     <div id="playerControls" style="display:none;"></div>
+
+    <div id="leaveSection" style="display:none;">
+        <button id="leaveRoomButton" onclick="leaveRoom()">Leave room</button>
+    </div>
+
+    <dialog id="confirmDialog">
+        <p id="confirmText"></p>
+        <button id="confirmYes"></button>
+        <button id="confirmNo">Cancel</button>
+    </dialog>
 
     <pre id="output"></pre>
 
@@ -87,6 +98,8 @@
         let lastRecoveryMs = null;
         let connectionState = "not connected";
         let seatNames = {};
+        let roundOver = false;
+        let lastGameState = null;
         let timerState = null;
         let timerReceivedAt = 0;
 
@@ -199,7 +212,7 @@
             } else if (code === CLOSE_ROOM_NOT_FOUND) {
                 clearToken(currentCode);
                 setConnectionState("room gone");
-                showBanner("This game no longer exists. The server may have restarted or the room expired.");
+                showBanner("This game no longer exists. The server may have restarted or the room expired.", "Back to start", goToStart);
             } else if (code === CLOSE_BAD_HANDSHAKE) {
                 setConnectionState("rejected");
                 showBanner("The server rejected this connection.", "Try again", reconnectNow);
@@ -253,6 +266,10 @@
                 clearTimeout(pingTimer);
                 return;
             }
+            if (data.left) {
+                goToStart();
+                return;
+            }
             // The token is a secret, and this log is visible on screen.
             log(data.token ? { ...data, token: "(hidden)" } : data);
 
@@ -281,13 +298,18 @@
                 seatNames = data.names;
                 renderSlotButtons(data.available_slots, data.names, mySlot, data.seat_status);
                 renderManagerControls(data.has_manager);
+                document.getElementById("leaveSection").style.display = "block";
+                if (lastGameState) updateGameState(lastGameState);
                 timerState = data.turn_timer;
                 timerReceivedAt = Date.now();
                 renderTurnTimer();
             }
 
             if (data.public_state) {
+                roundOver = data.round_over;
+                lastGameState = data;
                 updateGameState(data);
+                renderManagerControls(hasManager);
             }
 
             if (data.private_state) {
@@ -297,7 +319,12 @@
             updateTitle(currentCode, isManager, mySlot);
         }
 
-        function renderManagerControls(hasManager) {
+        let hasManager = false;
+        function renderManagerControls(managerExists) {
+            hasManager = managerExists;
+            const nextRoundButton = document.getElementById("nextRoundButton");
+            nextRoundButton.style.display = isManager && gameStarted ? "inline-block" : "none";
+            nextRoundButton.textContent = roundOver ? "Start next round" : "Abandon round and start next";
             document.getElementById("managerClaimSection").style.display = hasManager ? "none" : "block";
             document.getElementById("managerControls").style.display = isManager ? "block" : "none";
             document.getElementById("startGameButton").disabled = gameStarted;
@@ -443,6 +470,56 @@
             send({ action: "release_slot" });
         }
 
+        function confirmThen(message, confirmLabel, action) {
+            const dialog = document.getElementById("confirmDialog");
+            document.getElementById("confirmText").textContent = message;
+            const yes = document.getElementById("confirmYes");
+            yes.textContent = confirmLabel;
+            yes.onclick = () => {
+                dialog.close();
+                action();
+            };
+            document.getElementById("confirmNo").onclick = () => dialog.close();
+            dialog.showModal();
+        }
+
+        function nextRound() {
+            const start = () => send({ action: "next_round" });
+            if (roundOver) {
+                start();
+            } else {
+                confirmThen("Abandon this round? Nobody scores, and the next round starts now.", "Abandon round", start);
+            }
+        }
+
+        function leaveRoom() {
+            if (mySlot !== null && gameStarted && !roundOver) {
+                confirmThen(
+                    "Leave during this round? You'll give up your seat, and the game continues without you.",
+                    "Leave room",
+                    leaveNow
+                );
+            } else {
+                leaveNow();
+            }
+        }
+
+        function leaveNow() {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify({ action: "leave_room" }));
+                // Normally the server's answer gets here first.
+                setTimeout(goToStart, 1500);
+            } else {
+                goToStart();
+            }
+        }
+
+        function goToStart() {
+            clearToken(currentCode);
+            params.delete("code");
+            location.href = `${location.pathname}?${params}`;
+        }
+
         function startGame() {
             send({ action: "start_game" });
         }
@@ -518,14 +595,24 @@
             send({ action: "take_turn", turn: { action: turn } });
         }
 
+        function seatName(slot) {
+            return seatNames[slot] || `Player ${slot}`;
+        }
+
         function updateGameState(data) {
-            const gs = document.getElementById("gameState");
-            if (data.final_result !== null) {
-                gs.textContent = "Game over! " + JSON.stringify(data.final_result);
+            const state = data.public_state;
+            const lines = [`Round ${state.round_number} | Passes: ${state.pass_count} of ${state.passes_to_win}`];
+            if (data.round_over) {
+                lines.push(`Round over! ${data.round_result.winner} wins.`);
+            } else {
+                lines.push(`Pebble: ${seatName(state.current_holder_index)}`);
             }
-            else {
-                gs.textContent = JSON.stringify(data.public_state);
+            if (state.last_skips > 0) {
+                lines.push(`The pebble skipped ${state.last_skips} more time${state.last_skips === 1 ? "" : "s"}!`);
             }
+            const scores = Object.entries(state.rounds_won).map(([slot, wins]) => `${seatName(slot)}: ${wins}`);
+            lines.push(`Rounds won | ${scores.join(" | ")}`);
+            document.getElementById("gameState").innerText = lines.join("\n");
         }
 
         function updatePlayerName(slot, name) {

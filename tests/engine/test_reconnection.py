@@ -4,7 +4,7 @@ import pytest
 
 from app.engine.room import CLOSE_SUPERSEDED, Room
 from app.game.pass_pebble import PassThePebbleGame
-from tests.conftest import FakeWebSocket
+from tests.conftest import FakeWebSocket, NoSurprises, ScriptedRolls
 
 TIMEOUT = 0.05
 LONG_ENOUGH = TIMEOUT * 3
@@ -14,7 +14,7 @@ LONG_ENOUGH = TIMEOUT * 3
 def room():
     return Room(
         "ROOM",
-        PassThePebbleGame(2),
+        PassThePebbleGame(2, rng=NoSurprises()),
         turn_timeout=TIMEOUT,
         disconnect_grace=TIMEOUT,
         empty_room_ttl=TIMEOUT,
@@ -221,10 +221,10 @@ async def test_timer__game_pauses_when_no_seated_player_is_connected(room, start
     assert room.game.current_index == 0
 
 
-async def test_release__current_player_takes_default_action(room, started):
+async def test_release__turn_moves_past_vacated_seat(room, started):
     (alice_id, _, _), _ = started
     await room.release_slot(alice_id)
-    assert room.game.pass_count == 1
+    assert room.game.pass_count == 0
     assert room.game.current_index == 1
 
 
@@ -302,7 +302,7 @@ async def test_control__return_clears_a_paused_timer(room, started):
 
 
 async def test_control__pause_applies_only_to_that_turn(room):
-    room.game = PassThePebbleGame(3)
+    room.game = PassThePebbleGame(3, rng=NoSurprises())
     alice_id, _, alice_ws = await seat(room, 0)
     bob_id, _, bob_ws = await seat(room, 1)
     carol_id, _, carol_ws = await seat(room, 2)
@@ -383,3 +383,138 @@ async def test_broadcast_survives_a_dead_socket(room):
     room["live"] = live
     await room.broadcast({"info": "hello"})
     assert live.sent_messages == [{"info": "hello"}]
+
+
+async def win_round(room):
+    """Pass until the round ends, with both players present."""
+    while not room.game.is_round_over():
+        current = room.game.get_current_player()
+        room.game.submit_action(current, {"action": "pass"})
+    await room.publish()
+
+
+async def test_next_round__keeps_scores_and_seats(room, started):
+    (alice_id, _, alice_ws), (bob_id, _, _) = started
+    await win_round(room)
+    assert room.game.rounds_won == {0: 1, 1: 0}
+
+    await room.start_next_round(alice_id)
+
+    assert room.game.round_number == 2
+    assert room.game.pass_count == 0
+    assert room.game.rounds_won == {0: 1, 1: 0}
+    assert room.game.players[1].client_id == bob_id
+    state = last(alice_ws, "private_state")
+    assert state["round_over"] is False
+    assert state["public_state"]["rounds_won"] == {0: 1, 1: 0}
+
+
+async def test_next_round__mid_round_abandons_without_scoring(room, started):
+    (alice_id, _, _), (_bob_id, _, _) = started
+    room.game.submit_action(alice_id, {"action": "pass"})
+
+    await room.start_next_round(alice_id)
+
+    assert room.game.round_number == 2
+    assert room.game.pass_count == 0
+    assert room.game.rounds_won == {0: 0, 1: 0}
+
+
+async def test_next_round__restarts_countdown_for_same_absent_player(room, started):
+    (alice_id, _, alice_ws), (bob_id, _, _) = started
+    room.turn_timeout = 30.0
+    room.game.submit_action(alice_id, {"action": "pass"})
+    room.game.submit_action(bob_id, {"action": "pass"})
+    await room.leave(alice_id, alice_ws)
+    room.game.manager = bob_id
+    await room.control_turn_timer(bob_id, "pause")
+    room._timer.remaining = 1.0
+
+    await room.start_next_round(bob_id)
+
+    timer = room.turn_timer_payload()
+    assert timer["paused"] is False
+    assert timer["remaining_seconds"] == pytest.approx(30.0, abs=0.5)
+
+
+async def test_next_round__away_player_stays_away(room, started):
+    (alice_id, _, _), (bob_id, _, bob_ws) = started
+    await room.leave(bob_id, bob_ws)
+    room.game.submit_action(alice_id, {"action": "pass"})
+    await room.publish()
+    await room.control_turn_timer(alice_id, "away")
+
+    await room.start_next_round(alice_id)
+
+    assert room.seat_status()[1] == "away"
+
+
+@pytest.mark.parametrize(
+    "who,match",
+    [("bob", "Only the manager"), ("alice", None)],
+)
+async def test_next_round__permissions(room, started, who, match):
+    (alice_id, _, _), (bob_id, _, _) = started
+    client_id = alice_id if who == "alice" else bob_id
+    if match:
+        with pytest.raises(ValueError, match=match):
+            await room.start_next_round(client_id)
+    else:
+        await room.start_next_round(client_id)
+
+
+async def test_next_round__requires_started_game(room):
+    alice_id, _, _ = await seat(room, 0)
+    with pytest.raises(ValueError, match="hasn't started"):
+        await room.start_next_round(alice_id)
+
+
+async def test_next_round__refused_once_game_is_over(room, started):
+    (alice_id, _, _), _ = started
+    room.game.is_game_over = lambda: True
+    with pytest.raises(ValueError, match="The game is over"):
+        await room.start_next_round(alice_id)
+
+
+async def test_timer__not_started_after_round_ends(room, started):
+    (_alice_id, _, _), (bob_id, _, bob_ws) = started
+    await win_round(room)
+    await room.leave(bob_id, bob_ws)
+    assert room.turn_timer_payload() is None
+
+
+async def test_timer__skip_chain_longer_than_table_still_settles(room, started):
+    """Skips can land on an away player many times in a row without stalling."""
+    (alice_id, _, _), (bob_id, _, bob_ws) = started
+    await room.leave(bob_id, bob_ws)
+    room.away.add(bob_id)
+    # Alice passes to bob. Then each of bob's passes skips back around to bob.
+    room.game.rng = ScriptedRolls(0.99, 0.1, 0.99, 0.1, 0.99, 0.1, 0.99)
+
+    room.game.submit_action(alice_id, {"action": "pass"})
+    await room.publish()
+
+    assert room.game.pass_count == 5
+    assert room.game.get_round_result()["slot"] == 1
+
+
+async def test_forget__frees_seat_and_manager_and_token(room, started):
+    (alice_id, alice_token, _), (_, _, bob_ws) = started
+
+    await room.forget(alice_id)
+
+    assert room.game.players[0].client_id is None
+    assert room.game.manager is None
+    assert room.game.current_index == 1
+    assert last(bob_ws, "has_manager")["has_manager"] is False
+    new_id, _, resumed = room.identify(alice_token)
+    assert new_id != alice_id
+    assert resumed is False
+
+
+async def test_forget__game_continues_for_others(room, started):
+    (_, _, _), (bob_id, _, bob_ws) = started
+    await room.forget(bob_id)
+    assert room.game.players[1].client_id is None
+    assert last(bob_ws, "private_state")
+    assert room.game.players[0].client_id is not None

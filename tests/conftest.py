@@ -1,3 +1,4 @@
+import random
 from copy import deepcopy
 from typing import Any
 
@@ -7,6 +8,30 @@ from fastapi.websockets import WebSocketState
 from app.api import rooms
 from app.engine.room import Room
 from app.game.base import Game, Player
+
+
+class NoSurprises(random.Random):
+    """Takes the randomness out of a game: first choice, 5 passes, no skips."""
+
+    def choice(self, seq):
+        return seq[0]
+
+    def randint(self, a, b):
+        return 5
+
+    def random(self):
+        return 0.99
+
+
+class ScriptedRolls(NoSurprises):
+    """No surprises either, except for skip rolls with the given values."""
+
+    def __init__(self, *rolls):
+        super().__init__()
+        self.rolls = iter(rolls)
+
+    def random(self):
+        return next(self.rolls, 0.99)
 
 
 class TrivialGame(Game):
@@ -30,6 +55,15 @@ class TrivialGame(Game):
 
     def get_current_player(self) -> str | None:
         return self.players[self.current_index].client_id
+
+    def is_round_over(self) -> bool:
+        return False
+
+    def get_round_result(self) -> dict:
+        return {}
+
+    def start_next_round(self) -> None:
+        pass
 
     def is_game_over(self) -> bool:
         return False

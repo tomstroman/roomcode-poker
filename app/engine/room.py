@@ -15,6 +15,10 @@ from app.game.base import Game
 
 logger = logging.getLogger()
 
+# Default actions usually settle in a few steps. This only stops a game that never
+# reaches a connected player from hanging the server.
+MAX_DEFAULT_ACTIONS_PER_SYNC = 1000
+
 # Close codes the client treats as "don't reconnect automatically".
 CLOSE_SUPERSEDED = 4001
 CLOSE_ROOM_NOT_FOUND = 4004
@@ -160,6 +164,8 @@ class Room(dict[str, WebSocket]):
             "public_state": game.get_public_state(),
             "is_over": game.is_game_over(),
             "final_result": (game.get_final_result() if game.is_game_over() else None),
+            "round_over": game.is_round_over(),
+            "round_result": game.get_round_result(),
         }
         current_player = game.get_current_player()
         for pid, ws in list(self.items()):
@@ -281,6 +287,14 @@ class Room(dict[str, WebSocket]):
         if self.on_expired is not None:
             self.on_expired(self.code)
 
+    async def forget(self, client_id: str) -> None:
+        """Handle someone leaving on purpose: nothing is held for them to return to."""
+        self._tokens = {t: c for t, c in self._tokens.items() if c != client_id}
+        if self.game.manager == client_id:
+            await self.release_manager()
+        await self.release_slot(client_id)
+        await self.publish()
+
     # Seats and manager
 
     async def claim_slot(self, slot_id: int, client_id: str) -> None:
@@ -328,11 +342,11 @@ class Room(dict[str, WebSocket]):
         whose turn it is or who is connected.
         """
         game = self.game
-        # Each default action moves past one seat, so this always settles quickly.
-        for _ in range(len(game.players) + 1):
+        for _ in range(MAX_DEFAULT_ACTIONS_PER_SYNC):
             if (
                 not game.is_started
                 or game.is_game_over()
+                or game.is_round_over()
                 or not self._any_seated_player_connected()
             ):
                 break  # Nothing to time. With nobody seated, the game just waits.
@@ -351,6 +365,8 @@ class Room(dict[str, WebSocket]):
                 self._timer = TurnTimer(current, self.turn_timeout)
                 self._run_turn_timer(self._timer)
             return
+        else:
+            logger.error("Too many default actions in room %s", self.code)
 
         self._cancel_turn_timer()
 
@@ -406,6 +422,19 @@ class Room(dict[str, WebSocket]):
             raise ValueError(f"Unknown timer command: {command}")
 
         logger.info("Manager applied timer command %s", command)
+        await self.publish()
+
+    async def start_next_round(self, client_id: str) -> None:
+        game = self.game
+        if game.manager != client_id:
+            raise ValueError("Only the manager can start the next round")
+        if not game.is_started:
+            raise ValueError("The game hasn't started yet")
+        if game.is_game_over():
+            raise ValueError("The game is over")
+
+        game.start_next_round()
+        self._cancel_turn_timer()  # Any countdown belonged to the old round.
         await self.publish()
 
     async def start_game(self, client_id: str, conn: WebSocket) -> bool:
