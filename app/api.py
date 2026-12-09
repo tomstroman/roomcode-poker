@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.engine.action_handlers import handle_ws_message
 from app.engine.room import CLOSE_BAD_HANDSHAKE, CLOSE_ROOM_NOT_FOUND, Room
+from app.game.base import LateJoin
 from app.game.pass_pebble import PassThePebbleGame
 
 router = APIRouter()
@@ -30,14 +31,21 @@ class CreateGameRequest(BaseModel):
     game_type: str
     players: int
     turn_timeout: float = Field(default=45.0, ge=5, le=600)
+    late_join: LateJoin = LateJoin.NEXT_ROUND
 
 
 @router.post("/create-game/")
 async def create_game(request: CreateGameRequest) -> dict:
     if request.game_type == "pass_the_pebble":
-        game = PassThePebbleGame(request.players)
+        game_class = PassThePebbleGame
     else:
         raise HTTPException(status_code=400, detail="Unknown game type")
+
+    if request.late_join not in game_class.supported_late_join:
+        raise HTTPException(
+            status_code=400, detail="This game doesn't support that late join rule"
+        )
+    game = game_class(request.players, late_join=request.late_join)
 
     code = generate_code()
     while code in rooms:

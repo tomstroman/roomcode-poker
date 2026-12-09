@@ -7,6 +7,8 @@ async def claim_slot(ctx: dict) -> None:
     slot = ctx["data"]["slot"]
     if ctx["client_id"] in ctx["room"].slots_by_client():
         await ctx["ws"].send_json({"error": "You already have a slot"})
+    elif not ctx["room"].game.seats_are_open():
+        await ctx["ws"].send_json({"error": "Seats are closed for this game"})
     elif ctx["room"].game.players[slot].client_id is None:
         logger.info("client_id=%s claiming slot %s", ctx["client_id"], slot)
         await ctx["room"].claim_slot(slot, ctx["client_id"])

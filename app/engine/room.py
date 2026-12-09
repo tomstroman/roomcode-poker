@@ -130,6 +130,17 @@ class Room(dict[str, WebSocket]):
             for slot_id, player in self.game.players.items()
         }
 
+    def seats_waiting(self) -> list[int]:
+        """Occupied seats that sit out the current round."""
+        game = self.game
+        if not game.is_started or game.is_round_over():
+            return []
+        return [
+            slot_id
+            for slot_id, player in game.players.items()
+            if player.client_id is not None and not game.is_seat_in_round(slot_id)
+        ]
+
     def turn_timer_payload(self) -> dict[str, Any] | None:
         if (timer := self._timer) is None:
             return None
@@ -149,6 +160,9 @@ class Room(dict[str, WebSocket]):
             "turn_timer": self.turn_timer_payload(),
             "has_manager": bool(self.game.manager),
             "game_started": self.game.is_started,
+            "late_join": self.game.late_join.value,
+            "seats_open": self.game.seats_are_open(),
+            "seats_waiting": self.seats_waiting(),
         }
 
     async def broadcast_slots(self) -> None:
@@ -299,6 +313,7 @@ class Room(dict[str, WebSocket]):
 
     async def claim_slot(self, slot_id: int, client_id: str) -> None:
         self.game.players[slot_id].set_client_id(client_id)
+        self.game.on_seat_claimed(slot_id)
         await self.publish()
 
     async def release_slot(self, client_id: str) -> bool:
@@ -333,8 +348,12 @@ class Room(dict[str, WebSocket]):
 
     # Turns
 
-    def _any_seated_player_connected(self) -> bool:
-        return any(player.client_id in self for player in self.game.players.values())
+    def _any_player_in_round_connected(self) -> bool:
+        game = self.game
+        return any(
+            player.client_id in self and game.is_seat_in_round(slot_id)
+            for slot_id, player in game.players.items()
+        )
 
     def _sync_turn_timer(self) -> None:
         """
@@ -347,9 +366,9 @@ class Room(dict[str, WebSocket]):
                 not game.is_started
                 or game.is_game_over()
                 or game.is_round_over()
-                or not self._any_seated_player_connected()
+                or not self._any_player_in_round_connected()
             ):
-                break  # Nothing to time. With nobody seated, the game just waits.
+                break  # Nothing to time. With nobody able to act, the game waits.
 
             current = game.get_current_player()
             if current in self:

@@ -2,7 +2,7 @@ import logging
 import random
 from typing import Any
 
-from app.game.base import Game, Player
+from app.game.base import Game, LateJoin, Player
 
 logger = logging.getLogger()
 
@@ -25,7 +25,12 @@ class PassThePebbleGame(Game):
       it moves on to another player without counting, and it can keep skipping.
     """
 
-    def __init__(self, players: int, rng: random.Random | None = None):
+    def __init__(
+        self,
+        players: int,
+        rng: random.Random | None = None,
+        late_join: LateJoin = LateJoin.NEXT_ROUND,
+    ):
         self.players: dict[int, Player] = {i: Player(i) for i in range(players)}
         self.manager: str | None = None
         self.is_started: bool = False
@@ -37,6 +42,8 @@ class PassThePebbleGame(Game):
         self.winner_slot: int | None = None
         self.rounds_won: dict[int, int] = dict.fromkeys(self.players, 0)
         self.rng = rng or random.Random()
+        self.late_join = late_join
+        self.round_slots: set[int] = set()
 
     def get_public_state(self) -> dict:
         return {
@@ -55,7 +62,7 @@ class PassThePebbleGame(Game):
         }
 
     def submit_action(self, client_id: str, action: dict) -> None:
-        if client_id != self.players[self.current_index].client_id:
+        if client_id != self.get_current_player():
             raise ValueError("Not your turn!")
 
         if action.get("action") not in self._get_available_actions(client_id):
@@ -87,12 +94,24 @@ class PassThePebbleGame(Game):
     def _advance_to_seated_player(self) -> None:
         for _ in range(len(self.players)):
             self.current_index = (self.current_index + 1) % len(self.players)
-            if self.players[self.current_index].client_id:
+            if self.is_seat_in_round(self.current_index):
                 logger.info("Next player: %s", self.current_index)
                 return
         raise ValueError("No players!")
 
+    def on_seat_claimed(self, slot: int) -> None:
+        # Whoever held this seat before, this is someone new to the current round.
+        if self.late_join == LateJoin.IMMEDIATELY:
+            self.round_slots.add(slot)
+        else:
+            self.round_slots.discard(slot)
+
+    def is_seat_in_round(self, slot: int) -> bool:
+        return slot in self.round_slots and super().is_seat_in_round(slot)
+
     def get_current_player(self) -> str | None:
+        if not self.is_seat_in_round(self.current_index):
+            return None
         return self.players[self.current_index].client_id
 
     def is_round_over(self) -> bool:
@@ -122,6 +141,7 @@ class PassThePebbleGame(Game):
         seated = [slot for slot, p in self.players.items() if p.client_id is not None]
         if not seated:
             raise ValueError("Cannot start a round with no players")
+        self.round_slots = set(seated)
         self.round_number += 1
         self.pass_count = 0
         self.last_skips = 0
@@ -137,7 +157,7 @@ class PassThePebbleGame(Game):
 
     def _get_available_actions(self, client_id: str) -> dict[str, Any]:
         actions: dict[str, Any] = {}
-        is_my_turn = client_id == self.players[self.current_index].client_id
+        is_my_turn = client_id == self.get_current_player()
         if self.is_started and is_my_turn and not self.is_round_over():
             actions.update({"pass": None})
         return actions

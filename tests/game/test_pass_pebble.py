@@ -3,6 +3,7 @@ from collections import Counter
 
 import pytest
 
+from app.game.base import LateJoin
 from app.game.pass_pebble import (
     MAX_PASSES_TO_WIN,
     MIN_PASSES_TO_WIN,
@@ -12,9 +13,11 @@ from app.game.pass_pebble import (
 from tests.conftest import NoSurprises, ScriptedRolls
 
 
-def make_game(players, size=None, rng=None):
+def make_game(players, size=None, rng=None, late_join=LateJoin.NEXT_ROUND):
     """Return a started game. Takes a list of client IDs, with None for empty seats."""
-    game = PassThePebbleGame(size or len(players), rng=rng or NoSurprises())
+    game = PassThePebbleGame(
+        size or len(players), rng=rng or NoSurprises(), late_join=late_join
+    )
     for i, client_id in enumerate(players):
         game.players[i].client_id = client_id
     game.start_game()
@@ -50,7 +53,7 @@ def test_pass_pebble__no_actions_before_start():
     game = PassThePebbleGame(1)
     game.players[0].client_id = "foo"
     assert game.get_private_state("foo") == {"available_actions": {}}
-    with pytest.raises(ValueError, match="Invalid action"):
+    with pytest.raises(ValueError, match="Not your turn!"):
         game.submit_action("foo", {"action": "pass"})
 
 
@@ -281,3 +284,112 @@ def test_pass_pebble__default_action__no_players_remain():
     game.players[0].client_id = None
     with pytest.raises(ValueError, match="No players!"):
         game.take_default_action()
+
+
+def claim(game, slot, client_id):
+    game.players[slot].client_id = client_id
+    game.on_seat_claimed(slot)
+
+
+def test_late_join__defaults_to_next_round():
+    assert PassThePebbleGame(2).late_join == LateJoin.NEXT_ROUND
+
+
+def test_late_join__next_round__skips_newcomer_until_next_round():
+    game = make_game(["foo", "bar", None])
+    claim(game, 2, "baz")
+
+    assert not game.is_seat_in_round(2)
+    game.submit_action("foo", {"action": "pass"})
+    assert game.get_current_player() == "bar"
+    game.submit_action("bar", {"action": "pass"})
+    assert game.get_current_player() == "foo"
+
+    game.start_next_round()
+    assert game.is_seat_in_round(2)
+    game.submit_action("foo", {"action": "pass"})
+    game.submit_action("bar", {"action": "pass"})
+    assert game.get_current_player() == "baz"
+
+
+def test_late_join__next_round__newcomer_can_be_picked_to_start_next_round():
+    game = make_game([None, "bar"], rng=random.Random(1))
+    claim(game, 0, "foo")
+    starters = set()
+    for _ in range(50):
+        game.start_next_round()
+        starters.add(game.current_index)
+    assert starters == {0, 1}
+
+
+def test_late_join__next_round__skips_ignore_newcomer():
+    game = make_game(["foo", "bar", None], rng=ScriptedRolls(0.1))
+    claim(game, 2, "baz")
+    game.submit_action("foo", {"action": "pass"})
+    # One pass plus one skip, without stopping at slot 2: 0 -> 1 -> 0.
+    assert game.current_index == 0
+
+
+def test_late_join__next_round__taking_a_vacated_seat_means_waiting():
+    game = make_game(["foo", "bar", "baz"])
+    game.players[1].client_id = None
+    claim(game, 1, "new")
+
+    assert not game.is_seat_in_round(1)
+    game.submit_action("foo", {"action": "pass"})
+    assert game.get_current_player() == "baz"
+
+
+def test_late_join__next_round__retaking_the_current_seat_does_not_give_the_turn():
+    game = make_game(["foo", "bar"])
+    game.players[0].client_id = None
+    claim(game, 0, "new")
+
+    assert game.get_current_player() is None
+    assert game.get_private_state("new") == {"available_actions": {}}
+    with pytest.raises(ValueError, match="Not your turn!"):
+        game.submit_action("new", {"action": "pass"})
+
+    game.take_default_action()
+    assert game.get_current_player() == "bar"
+    assert game.pass_count == 0
+
+
+def test_late_join__immediately__retaking_the_current_seat_gives_the_turn():
+    game = make_game(["foo", "bar"], late_join=LateJoin.IMMEDIATELY)
+    game.players[0].client_id = None
+    claim(game, 0, "new")
+    assert game.get_current_player() == "new"
+
+
+def test_late_join__immediately__enters_turn_order():
+    game = make_game(["foo", "bar", None], late_join=LateJoin.IMMEDIATELY)
+    claim(game, 2, "baz")
+
+    assert game.is_seat_in_round(2)
+    game.submit_action("foo", {"action": "pass"})
+    game.submit_action("bar", {"action": "pass"})
+    assert game.get_current_player() == "baz"
+
+
+def test_late_join__immediately__does_not_take_the_turn():
+    game = make_game(["foo", None], late_join=LateJoin.IMMEDIATELY)
+    claim(game, 1, "bar")
+    assert game.get_current_player() == "foo"
+
+
+@pytest.mark.parametrize(
+    "late_join,started,want",
+    [
+        (LateJoin.NEVER, False, True),
+        (LateJoin.NEVER, True, False),
+        (LateJoin.NEXT_ROUND, True, True),
+        (LateJoin.IMMEDIATELY, True, True),
+    ],
+)
+def test_late_join__seats_are_open(late_join, started, want):
+    game = PassThePebbleGame(2, rng=NoSurprises(), late_join=late_join)
+    game.players[0].client_id = "foo"
+    if started:
+        game.start_game()
+    assert game.seats_are_open() is want

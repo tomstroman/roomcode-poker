@@ -1,5 +1,15 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import ClassVar
+
+
+class LateJoin(StrEnum):
+    """What happens when someone claims a seat after the game has started."""
+
+    IMMEDIATELY = "immediately"  # They enter the current round's turn order.
+    NEXT_ROUND = "next_round"  # They hold the seat, and play from the next round.
+    NEVER = "never"  # Seats are closed, so they stay a spectator.
 
 
 class Player:
@@ -21,6 +31,19 @@ class Game(ABC):
     manager: str | None = field(default_factory=str)
     is_started: bool = field(default_factory=bool)
     current_index: int = field(default_factory=int)
+    late_join: LateJoin = LateJoin.NEXT_ROUND
+
+    supported_late_join: ClassVar[frozenset[LateJoin]] = frozenset(LateJoin)
+
+    def seats_are_open(self) -> bool:
+        return not self.is_started or self.late_join != LateJoin.NEVER
+
+    def on_seat_claimed(self, slot: int) -> None:  # noqa: B027
+        """Called after a seat is claimed. Most useful for tracking who's in a round."""
+
+    def is_seat_in_round(self, slot: int) -> bool:
+        """Whether the current round includes this seat, if someone holds it."""
+        return self.players[slot].client_id is not None
 
     @abstractmethod
     def get_public_state(self) -> dict:
