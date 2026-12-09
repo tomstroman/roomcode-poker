@@ -24,6 +24,9 @@ Working today:
 - 🔒 Public state for everyone, plus private state per client
 - 🔄 Automatic reconnection: seats and the manager role survive dropped connections, phone locks and page reloads
 - ⏱️ A countdown when a disconnected player's turn comes up, which the manager can pause, restart or skip
+- 🔁 Rounds: the manager starts the next round with the same seats, and scores carry over
+- 🚪 Leaving a room on purpose, which frees your seat and any manager role
+- 🪨 Pass the Pebble with randomized rounds, and a pebble that sometimes skips
 - 🧩 A `Game` interface (`app/game/base.py`) for strictly turn-based games
 
 Not built yet:

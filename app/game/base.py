@@ -37,13 +37,31 @@ class Game(ABC):
     @abstractmethod
     def take_default_action(self) -> None:
         """
-        Act for the current seat, whose player is absent or gone. This must move
-        the turn along. Poker would check if it's free, and fold otherwise.
+        Act for the current seat, whose player is absent or gone. Repeated calls
+        must eventually reach another player or end the round. Poker would check if
+        it's free, and fold otherwise.
         """
         pass  # pragma: no cover
 
     @abstractmethod
     def get_current_player(self) -> str | None:
+        pass  # pragma: no cover
+
+    @abstractmethod
+    def is_round_over(self) -> bool:
+        pass  # pragma: no cover
+
+    @abstractmethod
+    def get_round_result(self) -> dict:
+        pass  # pragma: no cover
+
+    @abstractmethod
+    def start_next_round(self) -> None:
+        """
+        Begin the next round with the current seats. What carries over is up to
+        the game: scores here, stacks in poker. This may be called mid-round, which
+        abandons that round. It raises ValueError if a round can't start.
+        """
         pass  # pragma: no cover
 
     @abstractmethod
