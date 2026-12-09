@@ -31,9 +31,15 @@ class Game(ABC):
         pass  # pragma: no cover
 
     @abstractmethod
-    def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: str | None = None
-    ) -> None:
+    def submit_action(self, client_id: str, action: dict) -> None:
+        pass  # pragma: no cover
+
+    @abstractmethod
+    def take_default_action(self) -> None:
+        """
+        Act for the current seat, whose player is absent or gone. This must move
+        the turn along. Poker would check if it's free, and fold otherwise.
+        """
         pass  # pragma: no cover
 
     @abstractmethod

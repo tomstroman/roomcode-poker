@@ -1,3 +1,5 @@
+import asyncio
+from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -5,6 +7,7 @@ from fastapi import status
 from httpx import ASGITransport, AsyncClient
 
 from app.api import generate_code, rooms
+from app.engine.room import Room
 from app.main import fastapi_app as app
 
 
@@ -70,3 +73,40 @@ async def test_temp_pebble_endpoint(async_client):
         response = await ac.get("/play/pass-the-pebble/")
         assert response.status_code == status.HTTP_200_OK
         assert "<html>" in response.content.decode()
+
+
+@pytest.mark.parametrize("turn_timeout", [1, 601])
+async def test_create_game__rejects_out_of_range_turn_timeout(
+    async_client, turn_timeout
+):
+    async with async_client as ac:
+        response = await ac.post(
+            "/create-game/",
+            json={
+                "game_type": "pass_the_pebble",
+                "players": 2,
+                "turn_timeout": turn_timeout,
+            },
+        )
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_create_game__applies_turn_timeout(async_client):
+    async with async_client as ac:
+        response = await ac.post(
+            "/create-game/",
+            json={"game_type": "pass_the_pebble", "players": 2, "turn_timeout": 10},
+        )
+    assert rooms[response.json()["code"]].turn_timeout == 10
+
+
+async def test_create_game__unused_room_expires(async_client):
+    async with async_client as ac:
+        with patch("app.api.Room", partial(Room, empty_room_ttl=0.01)):
+            response = await ac.post(
+                "/create-game/",
+                json={"game_type": "pass_the_pebble", "players": 2},
+            )
+    assert response.json()["code"] in rooms
+    await asyncio.sleep(0.05)
+    assert response.json()["code"] not in rooms
