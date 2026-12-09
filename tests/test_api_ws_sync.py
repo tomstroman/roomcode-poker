@@ -20,7 +20,7 @@ def test_ws_first_client_connect(trivial_room):
     assert not room.items()
     with client.websocket_connect(f"/ws/{room.code}/") as ws:
         message = ws.receive_json()
-        client_id = list(room.keys())[0]
+        client_id = next(iter(room.keys()))
         assert message["client_id"] == client_id
 
         message = ws.receive_json()
@@ -43,7 +43,7 @@ def test_ws_second_client_connect(trivial_room):
     with client.websocket_connect(f"/ws/{room.code}/") as ws_1:
         _ = ws_1.receive_json()
         assert len(room.items()) == 1
-        client_id_1 = list(room.keys())[0]
+        client_id_1 = next(iter(room.keys()))
         with client.websocket_connect(f"/ws/{room.code}/") as ws_2:
             message = ws_2.receive_json()
             client_ids = list(room.keys())

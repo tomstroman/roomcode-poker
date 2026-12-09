@@ -23,7 +23,7 @@ def test_pass_pebble__public_state():
 def test_pass_pebble__private_state__non_player():
     game = PassThePebbleGame(1)
     client_id = "foo"
-    want = {
+    want: dict[str, dict[str, None]] = {
         "available_actions": {},
     }
 
@@ -65,7 +65,7 @@ def test_pass_pebble__start_game__success():
 @pytest.mark.parametrize("client_id", ["nobody", "foo", "bar"])
 def test_pass_pebble_get_available_actions(client_id, current_index):
     my_turn_actions = {"pass": None}
-    not_my_turn_actions = {}
+    not_my_turn_actions: dict[str, None] = {}
 
     if (client_id == "foo" and current_index == 0) or (
         client_id == "bar" and current_index == 1
