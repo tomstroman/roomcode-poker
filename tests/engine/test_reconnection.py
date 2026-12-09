@@ -2,7 +2,9 @@ import asyncio
 
 import pytest
 
+from app.engine.action_handlers import claim_slot
 from app.engine.room import CLOSE_SUPERSEDED, Room
+from app.game.base import LateJoin
 from app.game.pass_pebble import PassThePebbleGame
 from tests.conftest import FakeWebSocket, NoSurprises, ScriptedRolls
 
@@ -496,6 +498,137 @@ async def test_timer__skip_chain_longer_than_table_still_settles(room, started):
 
     assert room.game.pass_count == 5
     assert room.game.get_round_result()["slot"] == 1
+
+
+async def test_late_join__next_round__newcomer_waits(room, started):
+    (alice_id, _, _), _ = started
+    room.game = PassThePebbleGame(3, rng=NoSurprises())
+    room.game.players[0].client_id = alice_id
+    room.game.players[1].client_id = "bob"
+    room.game.manager = alice_id
+    room.game.start_game()
+
+    ws = FakeWebSocket()
+    carol_id = await room.join(ws, None)
+    await room.claim_slot(2, carol_id)
+
+    assert last(ws, "my_slot")["my_slot"] == 2
+    assert last(ws, "seats_waiting")["seats_waiting"] == [2]
+    assert last(ws, "private_state")["private_state"] == {"available_actions": {}}
+
+    await room.start_next_round(alice_id)
+    assert last(ws, "seats_waiting")["seats_waiting"] == []
+
+
+async def test_late_join__nobody_waits_between_rounds(room, started):
+    (alice_id, _, _), (bob_id, _, _) = started
+    await win_round(room)
+    await room.release_slot(bob_id)
+    carol_id = await room.join(FakeWebSocket(), None)
+    await room.claim_slot(1, carol_id)
+    assert room.seats_waiting() == []
+    assert not room.game.is_seat_in_round(1)
+
+    await room.start_next_round(alice_id)
+    assert room.game.is_seat_in_round(1)
+
+
+async def test_late_join__immediately__nobody_waits(room):
+    room.game = PassThePebbleGame(3, rng=NoSurprises(), late_join=LateJoin.IMMEDIATELY)
+    alice_id, _, alice_ws = await seat(room, 0)
+    await seat(room, 1)
+    await room.start_game(alice_id, alice_ws)
+    await seat(room, 2)
+    assert room.seats_waiting() == []
+
+
+async def test_late_join__never__refuses_newcomer_but_not_returning_player(
+    room, websocket
+):
+    room.game = PassThePebbleGame(2, rng=NoSurprises(), late_join=LateJoin.NEVER)
+    alice_id, alice_token, alice_ws = await seat(room, 0)
+    await room.start_game(alice_id, alice_ws)
+
+    context = {
+        "ws": websocket,
+        "client_id": "newcomer",
+        "room": room,
+        "data": {"action": "claim_slot", "slot": 1},
+    }
+    await claim_slot(context)
+    assert websocket.sent_messages == [{"error": "Seats are closed for this game"}]
+    assert room.game.players[1].client_id is None
+    assert room.common_payload()["seats_open"] is False
+
+    await room.leave(alice_id, alice_ws)
+    ws = FakeWebSocket()
+    assert await room.join(ws, alice_token) == alice_id
+    assert ws.sent_messages[0]["my_slot"] == 0
+
+
+async def test_late_join__never__giving_up_a_seat_is_final(room, websocket):
+    room.game = PassThePebbleGame(2, rng=NoSurprises(), late_join=LateJoin.NEVER)
+    alice_id, _, alice_ws = await seat(room, 0)
+    await room.start_game(alice_id, alice_ws)
+    await room.release_slot(alice_id)
+
+    context = {
+        "ws": websocket,
+        "client_id": alice_id,
+        "room": room,
+        "data": {"action": "claim_slot", "slot": 0},
+    }
+    await claim_slot(context)
+    assert websocket.sent_messages == [{"error": "Seats are closed for this game"}]
+
+
+async def test_late_join__only_waiting_player_connected_pauses_game(room):
+    room.game = PassThePebbleGame(3, rng=NoSurprises())
+    alice_id, alice_token, alice_ws = await seat(room, 0)
+    bob_id, _, bob_ws = await seat(room, 1)
+    await room.start_game(alice_id, alice_ws)
+    await seat(room, 2)
+
+    await room.leave(bob_id, bob_ws)
+    await room.leave(alice_id, alice_ws)
+
+    assert room.turn_timer_payload() is None
+    await asyncio.sleep(LONG_ENOUGH)
+    assert room.game.pass_count == 0
+
+    await room.join(FakeWebSocket(), alice_token)
+    assert room.game.get_current_player() == alice_id
+
+
+async def test_late_join__round_with_nobody_left_can_be_restarted(room):
+    room.game = PassThePebbleGame(2, rng=NoSurprises())
+    alice_id, _, alice_ws = await seat(room, 0)
+    await room.start_game(alice_id, alice_ws)
+    carol_id, _, _ = await seat(room, 1)
+
+    await room.release_slot(alice_id)  # Nobody in the round is left to pass to.
+    assert room.game.pass_count == 0
+
+    await room.start_next_round(alice_id)
+    assert room.game.get_current_player() == carol_id
+
+
+async def test_late_join__newcomer_cannot_act_in_a_paused_round(room):
+    """With nobody in the round connected, a vacated current seat sits still."""
+    alice_id, _, alice_ws = await seat(room, 0)
+    bob_id, _, bob_ws = await seat(room, 1)
+    await room.start_game(alice_id, alice_ws)
+    await room.leave(bob_id, bob_ws)
+    await room.release_slot(alice_id)
+    assert room.game.current_index == 0
+
+    ws = FakeWebSocket()
+    carol_id = await room.join(ws, None)
+    await room.claim_slot(0, carol_id)
+
+    assert room.game.get_current_player() is None
+    assert last(ws, "private_state")["private_state"] == {"available_actions": {}}
+    assert last(ws, "seats_waiting")["seats_waiting"] == [0]
 
 
 async def test_forget__frees_seat_and_manager_and_token(room, started):

@@ -26,7 +26,17 @@
     <label>Game Type:</label><br>
     <label><input type="radio" name="gameType" value="pass_the_pebble" checked> Pass the Pebble</label><br>
     <label>Number of Players: <input type="number" id="numPlayers" value="2" min="2" max="10"></label><br>
-    <label>Seconds before a disconnected player's turn is taken: <input type="number" id="turnTimeout" value="45" min="5" max="600"></label><br>
+    <details id="advancedOptions">
+        <summary>Advanced options</summary>
+        <label>Seconds before a disconnected player's turn is taken: <input type="number" id="turnTimeout" value="45" min="5" max="600"></label><br>
+        <label>Players who claim a seat after the game starts:
+            <select id="lateJoin">
+                <option value="next_round" selected>Play from the next round</option>
+                <option value="immediately">Play immediately</option>
+                <option value="never">Can't join (seats close at the start)</option>
+            </select>
+        </label>
+    </details>
     <button onclick="createGame()">Create Game</button>
     </div>
     <div id="gameCodeDisplay"></div>
@@ -36,8 +46,10 @@
     <!-- Join Game -->
     <div id="joinGame">
     <h2>Join Game</h2>
-    <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></label>
-    <button onclick="connect()">Join via WebSocket</button>
+    <form onsubmit="event.preventDefault(); connect();">
+        <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></label>
+        <button type="submit">Join via WebSocket</button>
+    </form>
     </div>
 
     <!-- Manager Claiming -->
@@ -50,6 +62,7 @@
     <div id="slotClaimSection" style="display:none;">
         <h3>Available Slots</h3>
         <div id="slotButtons"></div>
+        <p id="seatsClosedNote" style="display:none;">Seats are closed for this game.</p>
     </div>
 
     <!-- Game Control -->
@@ -99,6 +112,9 @@
         let connectionState = "not connected";
         let seatNames = {};
         let roundOver = false;
+        let seatsOpen = true;
+        let seatsWaiting = [];
+        let lateJoin = "";
         let lastGameState = null;
         let timerState = null;
         let timerReceivedAt = 0;
@@ -136,11 +152,12 @@
             const players = parseInt(document.getElementById("numPlayers").value);
             const gameType = document.querySelector('input[name="gameType"]:checked').value;
             const turnTimeout = parseFloat(document.getElementById("turnTimeout").value);
+            const lateJoin = document.getElementById("lateJoin").value;
 
             const response = await fetch("/create-game/", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ players, game_type: gameType, turn_timeout: turnTimeout })
+                body: JSON.stringify({ players, game_type: gameType, turn_timeout: turnTimeout, late_join: lateJoin })
             });
 
             if (!response.ok) {
@@ -296,7 +313,10 @@
                 isManager = data.is_manager;
                 gameStarted = data.game_started;
                 seatNames = data.names;
-                renderSlotButtons(data.available_slots, data.names, mySlot, data.seat_status);
+                seatsOpen = data.seats_open;
+                seatsWaiting = data.seats_waiting;
+                lateJoin = data.late_join;
+                renderSlotButtons(data.available_slots, data.names, mySlot, data.seat_status, data.seats_waiting, data.seats_open);
                 renderManagerControls(data.has_manager);
                 document.getElementById("leaveSection").style.display = "block";
                 if (lastGameState) updateGameState(lastGameState);
@@ -330,7 +350,7 @@
             document.getElementById("startGameButton").disabled = gameStarted;
         }
 
-        function renderSlotButtons(slots, names, mySlot, seatStatus) {
+        function renderSlotButtons(slots, names, mySlot, seatStatus, seatsWaiting, seatsOpen) {
             const container = document.getElementById("slotButtons");
             const focused = document.activeElement;
             const typedName = focused && focused.tagName === "INPUT" && focused.dataset.nameInput ? focused.value : null;
@@ -342,12 +362,12 @@
 
                 const btn = document.createElement("button");
                 btn.textContent = (mySlot === index ? "Your Slot (" : "Claim ") + name + ")";
-                if (mySlot !== index && (!avail || mySlot !== null)) {
+                if (mySlot !== index && (!avail || mySlot !== null || !seatsOpen)) {
                     btn.disabled = true;
                 }
                 btn.onclick = () => {
                     if (mySlot === index) {
-                        releaseSlot();
+                        confirmRelease();
                     } else {
                         claimSlot(index);
                     }
@@ -357,6 +377,9 @@
                 const status = seatStatus[index];
                 if (status === "disconnected" || status === "away") {
                     wrapper.appendChild(document.createTextNode(` (${status})`));
+                }
+                if (seatsWaiting.includes(index)) {
+                    wrapper.appendChild(document.createTextNode(" (waiting for next round)"));
                 }
 
                 if (mySlot === index) {
@@ -372,6 +395,7 @@
                 }
                 container.appendChild(wrapper);
             });
+            document.getElementById("seatsClosedNote").style.display = seatsOpen ? "none" : "block";
             document.getElementById("slotClaimSection").style.display = "block";
         }
 
@@ -492,10 +516,30 @@
             }
         }
 
+        // What giving up your seat would cost right now, or null if nothing.
+        function seatLossWarning() {
+            if (mySlot === null || !gameStarted) return null;
+            if (!seatsOpen) return "Seats are closed for this game, so you won't be able to get one back.";
+            if (roundOver || seatsWaiting.includes(mySlot)) return null;
+            if (lateJoin === "next_round") return "You'll sit out the rest of this round, even if you claim a seat again.";
+            return "Someone else could take it before you claim it again.";
+        }
+
+        function confirmRelease() {
+            const warning = seatLossWarning();
+            if (warning) {
+                confirmThen(`Give up your seat? ${warning}`, "Give up seat", releaseSlot);
+            } else {
+                releaseSlot();
+            }
+        }
+
         function leaveRoom() {
-            if (mySlot !== null && gameStarted && !roundOver) {
+            const warning = seatLossWarning();
+            if (warning) {
+                const closed = seatsOpen ? "" : ` ${warning}`;
                 confirmThen(
-                    "Leave during this round? You'll give up your seat, and the game continues without you.",
+                    `Leave this room? You'll give up your seat, and the game continues without you.${closed}`,
                     "Leave room",
                     leaveNow
                 );

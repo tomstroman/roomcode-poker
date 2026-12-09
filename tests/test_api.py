@@ -8,6 +8,8 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api import generate_code, rooms
 from app.engine.room import Room
+from app.game.base import LateJoin
+from app.game.pass_pebble import PassThePebbleGame
 from app.main import fastapi_app as app
 
 
@@ -104,6 +106,54 @@ async def test_create_game__applies_turn_timeout(async_client):
             json={"game_type": "pass_the_pebble", "players": 2, "turn_timeout": 10},
         )
     assert rooms[response.json()["code"]].turn_timeout == 10
+
+
+@pytest.mark.parametrize("late_join", list(LateJoin))
+async def test_create_game__applies_late_join(async_client, late_join):
+    async with async_client as ac:
+        response = await ac.post(
+            "/create-game/",
+            json={
+                "game_type": "pass_the_pebble",
+                "players": 2,
+                "late_join": late_join.value,
+            },
+        )
+    assert rooms[response.json()["code"]].game.late_join == late_join
+
+
+async def test_create_game__late_join_defaults_to_next_round(async_client):
+    async with async_client as ac:
+        response = await ac.post(
+            "/create-game/", json={"game_type": "pass_the_pebble", "players": 2}
+        )
+    assert rooms[response.json()["code"]].game.late_join == LateJoin.NEXT_ROUND
+
+
+async def test_create_game__rejects_unknown_late_join(async_client):
+    async with async_client as ac:
+        response = await ac.post(
+            "/create-game/",
+            json={"game_type": "pass_the_pebble", "players": 2, "late_join": "maybe"},
+        )
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_create_game__rejects_late_join_the_game_does_not_support(async_client):
+    with patch.object(
+        PassThePebbleGame, "supported_late_join", frozenset({LateJoin.NEVER})
+    ):
+        async with async_client as ac:
+            response = await ac.post(
+                "/create-game/",
+                json={
+                    "game_type": "pass_the_pebble",
+                    "players": 2,
+                    "late_join": "immediately",
+                },
+            )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert not rooms
 
 
 async def test_create_game__unused_room_expires(async_client):

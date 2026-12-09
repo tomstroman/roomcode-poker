@@ -26,6 +26,7 @@ Working today:
 - ⏱️ A countdown when a disconnected player's turn comes up, which the manager can pause, restart or skip
 - 🔁 Rounds: the manager starts the next round with the same seats, and scores carry over
 - 🚪 Leaving a room on purpose, which frees your seat and any manager role
+- 🪑 A per-game rule for late arrivals: play immediately, play from the next round, or stay a spectator
 - 🪨 Pass the Pebble with randomized rounds, and a pebble that sometimes skips
 - 🧩 A `Game` interface (`app/game/base.py`) for strictly turn-based games
 
@@ -85,6 +86,7 @@ http://localhost:8193/play/pass-the-pebble/?as=bob
 - **Disconnected players:** a dropped connection keeps the seat. When that player's turn comes up, a countdown runs (45 seconds by default, set when creating the game). When it ends, the game takes a default action for them and marks them away. Later turns are then taken immediately until they return.
 - **Manager controls:** the manager can pause the countdown. While paused, they can resume it, restart it at full time, or mark the player away immediately. A player returning clears the countdown.
 - **Everyone gone:** with no seated players connected, the game waits. A room with no connections at all is deleted after 30 minutes.
+- **Returning players:** the late join rule only applies to newcomers. Someone reconnecting with their token gets their seat back under any rule, but giving up a seat on purpose means claiming one like a newcomer.
 - **Before the game starts:** a disconnected player's seat is freed after 60 seconds.
 - **Absent manager:** the role opens up after 60 seconds, and anyone can claim it. A pause left behind by that manager resumes counting down.
 
