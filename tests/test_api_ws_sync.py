@@ -35,6 +35,14 @@ def test_ws_requires_hello_first(trivial_room, send):
     assert not trivial_room
 
 
+def test_ws_room_code_ignores_case(trivial_room):
+    rooms[trivial_room.code] = trivial_room
+    with client.websocket_connect(f"/ws/{trivial_room.code.lower()}/") as ws:
+        ws.send_json(HELLO)
+        assert "client_id" in ws.receive_json()
+    assert trivial_room.code.lower() != trivial_room.code
+
+
 def test_ws_resume_keeps_identity_and_seat(trivial_room):
     room = trivial_room
     rooms[room.code] = room

@@ -16,6 +16,12 @@ def async_client():
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
+def test_generate_code__avoids_lookalike_characters():
+    code = generate_code(2000)
+    assert code == code.upper()
+    assert not set(code) & set("01OIL")
+
+
 @pytest.mark.parametrize("length", [1, 2, 3, 4, 5])
 def test_generate_code__creates_codes_of_length(length):
     code = generate_code(length)

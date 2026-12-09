@@ -36,7 +36,7 @@
     <!-- Join Game -->
     <div id="joinGame">
     <h2>Join Game</h2>
-    <label>Game Code: <input id="code"></label>
+    <label>Game Code: <input id="code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"></label>
     <button onclick="connect()">Join via WebSocket</button>
     </div>
 
@@ -140,7 +140,7 @@
         }
 
         function connect() {
-            const code = document.getElementById("code").value.trim();
+            const code = document.getElementById("code").value.trim().toUpperCase();
             if (!code) {
                 alert("Enter a game code");
                 return;

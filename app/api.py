@@ -1,7 +1,6 @@
 import logging
 import os
 import random
-import string
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse
@@ -19,9 +18,12 @@ logger = logging.getLogger()
 
 rooms: dict[str, Room] = {}
 
+# Codes get read aloud and typed on phones, so leave out look-alikes: 0/O, 1/I/L.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
 
 def generate_code(length: int = 4) -> str:
-    return "".join(random.choices(string.ascii_uppercase + string.digits, k=length))
+    return "".join(random.choices(CODE_ALPHABET, k=length))
 
 
 class CreateGameRequest(BaseModel):
@@ -61,7 +63,7 @@ async def play_pass_the_pebble(request: Request) -> FileResponse:
 @router.websocket("/ws/{code}/")
 async def game_ws(websocket: WebSocket, code: str) -> None:
     await websocket.accept()
-    if (room := rooms.get(code)) is None:
+    if (room := rooms.get(code.upper())) is None:
         await websocket.send_json({"error": "Game room not found"})
         await websocket.close(code=CLOSE_ROOM_NOT_FOUND)
         return
