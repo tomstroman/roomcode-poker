@@ -14,96 +14,77 @@ A lightweight backend server for running browser-based multiplayer poker games w
 - Smooth reconnection and in-room player verification
 - Fast and lightweight enough to run on a small cloud VM
 
+## 🚧 Current Status
+
+The room server works, but **poker itself isn't implemented yet**. The only playable game is Pass the Pebble, a placeholder used to exercise the platform.
+
+Working today:
+- 💬 Room creation by code, with real-time updates via WebSockets
+- 👥 Player slots, spectators, display names, and a room manager who starts the game
+- 🔒 Public state for everyone, plus private state per client
+- 🧩 A `Game` interface (`app/game/base.py`) for strictly turn-based games
+
+Not built yet:
+- 🃏 Poker: cards, betting, hand evaluation
+- 🔄 Reconnection: a dropped connection currently loses its slot
+- ✅ Player rejoin verification
+
 ## 🛠 Tech Stack
 
 - **Backend Framework**: Python + FastAPI
 - **Real-time Communication**: WebSockets (ASGI-compatible)
-- **Frontend Compatibility**: Works with static HTML or a dynamic frontend like React
-- **Hosting Target**: Ubuntu Linux on EC2, VPS, or Docker
+- **Frontend**: A static HTML test page
+- **Tooling**: uv, Ruff, mypy, pytest
 
 ## 🚀 Getting Started
 
 ### Requirements
 
-- Python 3.8+
-- Node.js (optional, if building a frontend)
-- `uvicorn` and `fastapi` Python packages
+- [uv](https://docs.astral.sh/uv/), which installs the Python version in `.python-version` (currently 3.14) if needed
 
-### Setup Instructions (Ubuntu)
-
-1. **Clone the repo**
+### Setup Instructions
 
 ```bash
 git clone https://github.com/tomstroman/roomcode-poker.git
 cd roomcode-poker
-```
-
-2. **Create a virtual environment and install dependencies**
-
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+uv sync
 
 # for developers:
-pip install -r requirements-dev.txt
-pre-commit install
+uv run pre-commit install
 ```
 
-3. **Run the development server**
+`uv sync` creates and manages a virtual environment in `.venv/`, so there's no need to create or activate one yourself.
 
-To start the FastAPI development server with support for both REST and WebSocket endpoints:
+### Run the development server
 
 ```bash
-uvicorn app.main:fastapi_app --host 0.0.0.0 --port 8193 --reload
+uv run uvicorn app.main:fastapi_app --host 0.0.0.0 --port 8193 --reload
 ```
 
-By default, this will serve:
-- REST endpoints like `POST /create-game/` for game creation
-- WebSocket connections at `/ws/{room_code}/{player_id}/`
-- A minimal browser-based test interface at `/ws-test/` for connecting to a room and sending messages
+This serves:
+- `POST /create-game/` for game creation
+- WebSocket connections at `/ws/{code}/`
+- A browser-based test page at `/play/pass-the-pebble/`
 
-(NOTE: poker test page currently broken)
+To try it, start the server and visit <http://localhost:8193/play/pass-the-pebble/>. Open the page in multiple tabs to simulate multiple players.
 
-To try the test interface, start the server, open your browser, and visit:
+### Run the checks
 
+These are the same checks CI runs:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy .
+uv run pytest --cov
 ```
-http://localhost:8193/ws-test/
-```
-
-Use the form to:
-- Create a game (room code)
-- Enter a room code and player ID
-- Connect to the game via WebSocket
-- Send and receive broadcast messages
-- Disconnect cleanly
-
-You can open the test page in multiple browser tabs to simulate multiple players.
-
-
-### Environment Variables (Optional)
-
-Create a `.env` file to override defaults:
-
-```env
-PORT=8193
-ENV=development
-```
-
-## 🧪 Feature Highlights
-
-- 🃏 Card shuffling and dealing logic
-- 💬 Real-time updates via WebSockets
-- 👥 Player tracking per room
-- 🔄 Reconnection handling
-- ✅ Player rejoin verification mechanism (e.g. voting)
 
 ## 🔐 Deployment Notes
 
 - Run behind Nginx as a reverse proxy
 - Use TLS (e.g. Let's Encrypt)
 - Consider Docker for isolated deployment
-- Use `gunicorn` with `uvicorn.workers.UvicornWorker` for production
+- Run a single worker process, because rooms live in that process's memory
 
 ## 📝 License
 

@@ -1,16 +1,54 @@
-[tool.black]
-line-length = 88
-target-version = ['py38']
+[project]
+name = "roomcode-poker"
+version = "0.1.0"
+description = "Play poker in person with digital cards and chips, using room codes."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.166.0",
+    "uvicorn[standard]>=0.56.0",
+]
 
-[tool.isort]
-profile = "black"
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "ASYNC", "C4", "SIM", "RUF"]
 
 [tool.mypy]
-python_version = 3.8
 check_untyped_defs = true
 disallow_untyped_defs = true
 ignore_missing_imports = true
 
-[tool.pylint]
-max-line-length = 88
-disable = ["missing-docstring", "invalid-name"]
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+anyio_mode = "auto"
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+exclude_also = ["@abstractmethod"]
+
+[dependency-groups]
+dev = [
+    "anyio>=4.16.0",
+    "httpx>=0.29.0",
+    "httpx-ws>=0.10.0",
+    "httpx2>=2.18.1",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]

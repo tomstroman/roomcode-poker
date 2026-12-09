@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 from fastapi.websockets import WebSocketState
@@ -11,8 +11,8 @@ from app.game.base import Game, Player
 
 class TrivialGame(Game):
     def __init__(self, players: int):
-        self.players: Dict[int, Player] = {i: Player(i) for i in range(players)}
-        self.manager: Optional[str] = None
+        self.players: dict[int, Player] = {i: Player(i) for i in range(players)}
+        self.manager: str | None = None
         self.is_started: bool = False
         self.current_index: int = 0
 
@@ -23,11 +23,11 @@ class TrivialGame(Game):
         return {}
 
     def submit_action(
-        self, client_id: str, action: dict, force_turn_for_client: Optional[str] = None
+        self, client_id: str, action: dict, force_turn_for_client: str | None = None
     ) -> None:
         pass
 
-    def get_current_player(self) -> Optional[str]:
+    def get_current_player(self) -> str | None:
         return self.players[self.current_index].client_id
 
     def is_game_over(self) -> bool:
@@ -59,17 +59,17 @@ def clear_rooms():
 
 class FakeWebSocket:
     def __init__(self):
-        self.sent_messages: List[Dict[str, Any]] = []
-        self.next_message: Dict[str, Any] = {"action": "claim_slot", "slot_id": 0}
+        self.sent_messages: list[dict[str, Any]] = []
+        self.next_message: dict[str, Any] = {"action": "claim_slot", "slot_id": 0}
         self.application_state = WebSocketState.CONNECTED
 
-    def stage_next_message(self, message: Dict[str, Any]):
+    def stage_next_message(self, message: dict[str, Any]):
         self.next_message = deepcopy(message)
 
-    async def send_json(self, data: Dict[str, Any]):
+    async def send_json(self, data: dict[str, Any]):
         self.sent_messages.append(data)
 
-    async def receive_json(self) -> Dict[str, Any]:
+    async def receive_json(self) -> dict[str, Any]:
         return self.next_message
 
 

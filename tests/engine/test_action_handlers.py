@@ -37,9 +37,9 @@ async def test_claim_manager__succeeds_when_available(
     }
     await claim_manager(context)
     assert trivial_room.game.manager == CLIENT_ID
-    assert len(msgs := websocket.sent_messages) > 0
-    assert not any("error" in msg.keys() for msg in msgs)
-    print(msgs)
+    msgs = websocket.sent_messages
+    assert len(msgs) > 0
+    assert not any("error" in msg for msg in msgs)
     assert any(f"{manager} is the manager" in msg.get("info") for msg in msgs)
 
 
@@ -114,7 +114,7 @@ async def test_release_slot__succeeds_when_held(
     assert trivial_room.game.players[SLOT_ID].client_id is None
     assert len(msgs := websocket.sent_messages) == num_msgs
     if num_msgs:
-        assert not any("error" in msg.keys() for msg in msgs)
+        assert not any("error" in msg for msg in msgs)
 
 
 @pytest.mark.parametrize("slot_holder", ["some1else", None])
@@ -148,7 +148,7 @@ async def test_start_game__as_manager__succeeds(trivial_room, websocket):
     await start_game(context)
     assert trivial_room.game.is_started
     assert len(msgs := websocket.sent_messages) == 2
-    assert not any("error" in msg.keys() for msg in msgs)
+    assert not any("error" in msg for msg in msgs)
     assert msgs[0].get("info") == "Game started"
 
 
@@ -220,7 +220,7 @@ async def test_take_turn__sends_state(trivial_room, websocket):
         await take_turn(context)
         assert mock_take_turn.call_count == 1
     assert len(msgs := websocket.sent_messages) == 1
-    assert "error" not in msgs[0].keys()
+    assert "error" not in msgs[0]
 
 
 async def test_update_player__succeeds_for_own_slot(trivial_room, websocket):
@@ -240,7 +240,7 @@ async def test_update_player__succeeds_for_own_slot(trivial_room, websocket):
     await update_name(context)
     assert trivial_room.game.players[SLOT_ID].display_name == NEW_NAME
     assert len(msgs := websocket.sent_messages) == 1
-    assert "error" not in msgs[0].keys()
+    assert "error" not in msgs[0]
 
 
 @pytest.mark.parametrize("slot_holder", ["some1else", None])

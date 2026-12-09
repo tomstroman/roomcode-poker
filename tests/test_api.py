@@ -19,7 +19,6 @@ def test_generate_code__creates_codes_of_length(length):
     assert len(code) == length
 
 
-@pytest.mark.asyncio
 async def test_create_game_success(async_client):
     async with async_client as ac:
         response = await ac.post(
@@ -28,13 +27,12 @@ async def test_create_game_success(async_client):
     assert response.status_code == status.HTTP_200_OK
     data = response.json()
     assert "code" in data
-    assert isinstance((code := data["code"]), str)
+    code = data["code"]
+    assert isinstance(code, str)
     assert len(code) > 0
     assert code in rooms
-    print(type(rooms[code].game))
 
 
-@pytest.mark.asyncio
 async def test_create_game_invalid_type(async_client):
     async with async_client as ac:
         response = await ac.post(
@@ -44,7 +42,6 @@ async def test_create_game_invalid_type(async_client):
     assert response.json().get("detail") == "Unknown game type"
 
 
-@pytest.mark.asyncio
 async def test_create_game_code_collision(async_client):
     # first two calls return "DUCK" and third returns "GRAY"
     with patch(
@@ -68,7 +65,6 @@ async def test_create_game_code_collision(async_client):
             assert mocked_gencode.call_count == 3
 
 
-@pytest.mark.asyncio
 async def test_temp_pebble_endpoint(async_client):
     async with async_client as ac:
         response = await ac.get("/play/pass-the-pebble/")
