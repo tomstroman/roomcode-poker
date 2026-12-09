@@ -112,6 +112,9 @@
         let connectionState = "not connected";
         let seatNames = {};
         let roundOver = false;
+        let seatsOpen = true;
+        let seatsWaiting = [];
+        let lateJoin = "";
         let lastGameState = null;
         let timerState = null;
         let timerReceivedAt = 0;
@@ -310,6 +313,9 @@
                 isManager = data.is_manager;
                 gameStarted = data.game_started;
                 seatNames = data.names;
+                seatsOpen = data.seats_open;
+                seatsWaiting = data.seats_waiting;
+                lateJoin = data.late_join;
                 renderSlotButtons(data.available_slots, data.names, mySlot, data.seat_status, data.seats_waiting, data.seats_open);
                 renderManagerControls(data.has_manager);
                 document.getElementById("leaveSection").style.display = "block";
@@ -361,7 +367,7 @@
                 }
                 btn.onclick = () => {
                     if (mySlot === index) {
-                        releaseSlot();
+                        confirmRelease();
                     } else {
                         claimSlot(index);
                     }
@@ -510,10 +516,30 @@
             }
         }
 
+        // What giving up your seat would cost right now, or null if nothing.
+        function seatLossWarning() {
+            if (mySlot === null || !gameStarted) return null;
+            if (!seatsOpen) return "Seats are closed for this game, so you won't be able to get one back.";
+            if (roundOver || seatsWaiting.includes(mySlot)) return null;
+            if (lateJoin === "next_round") return "You'll sit out the rest of this round, even if you claim a seat again.";
+            return "Someone else could take it before you claim it again.";
+        }
+
+        function confirmRelease() {
+            const warning = seatLossWarning();
+            if (warning) {
+                confirmThen(`Give up your seat? ${warning}`, "Give up seat", releaseSlot);
+            } else {
+                releaseSlot();
+            }
+        }
+
         function leaveRoom() {
-            if (mySlot !== null && gameStarted && !roundOver) {
+            const warning = seatLossWarning();
+            if (warning) {
+                const closed = seatsOpen ? "" : ` ${warning}`;
                 confirmThen(
-                    "Leave during this round? You'll give up your seat, and the game continues without you.",
+                    `Leave this room? You'll give up your seat, and the game continues without you.${closed}`,
                     "Leave room",
                     leaveNow
                 );
